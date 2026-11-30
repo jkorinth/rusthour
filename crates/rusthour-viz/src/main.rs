@@ -283,7 +283,7 @@ impl Viewer {
 
     /// The selection's panel, with the edits it offers in edit mode.
     fn show_panel(&mut self, ctx: &egui::Context, time_scale: f64) {
-        let mut new_edit = None;
+        let mut new_edits = Vec::new();
         let (editing, edits, draft) = (self.inspect.editing, &self.edits, &mut self.draft);
         let network = self.traffic.network();
         self.inspect.show_panel(
@@ -293,19 +293,19 @@ impl Viewer {
             time_scale,
             &mut |ui, s| {
                 if editing {
-                    new_edit = edit_ui::controls(ui, s, edits, network, draft);
+                    new_edits = edit_ui::controls(ui, s, edits, network, draft);
                 }
             },
         );
-        if let Some(edit) = new_edit {
-            self.push_edit(edit);
+        if !new_edits.is_empty() {
+            self.push_edits(new_edits);
         }
     }
 
-    /// Adds `edit` and restarts with it.
-    fn push_edit(&mut self, edit: rusthour_api::Edit) {
+    /// Adds `edits`, one change for "Undo", and restarts with them.
+    fn push_edits(&mut self, edits: Vec<rusthour_api::Edit>) {
         self.edits.keep_for_undo();
-        self.edits.list.push(edit);
+        self.edits.list.extend(edits);
         self.rerun(None);
     }
 
@@ -1383,7 +1383,7 @@ mod tests {
         v.inspect.select(Some(inspect::Selection::Road(road)));
         let epoch = v.traffic.epoch;
         v.saved = Some("Saved to …".into());
-        v.push_edit(roundabout(&v, 7));
+        v.push_edits(vec![roundabout(&v, 7)]);
         assert_eq!(v.saved, None, "a save before the edit doesn't hold it");
         assert!(v.edits.errors.is_empty(), "{:?}", v.edits.errors);
         assert_eq!(v.traffic.epoch, epoch + 1);
@@ -1430,7 +1430,7 @@ mod tests {
     #[test]
     fn the_edit_list_fits_a_narrow_screen() {
         let mut v = Viewer::new(demo::map(), None).expect("valid");
-        v.push_edit(roundabout(&v, 7));
+        v.push_edits(vec![roundabout(&v, 7)]);
         v.inspect.editing = true;
         let (mut help, mut debug) = (false, Debug::default());
         let ctx = egui::Context::default();

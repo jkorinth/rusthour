@@ -148,11 +148,23 @@ impl Inspector {
         } else {
             MOUSE_RADIUS_PT
         };
-        let found = if self.editing {
+        let mut found = if self.editing {
             edit_candidates(view, click, radius)
         } else {
             candidates(view, click, radius)
         };
+        // A road's other direction comes next, even beyond the tap's reach:
+        // zoomed in, a tap on one direction's outer edge misses the other.
+        let mut i = 0;
+        while i < found.len() {
+            if let Selection::Road(r) = found[i]
+                && let Some(t) = twin(view.network, r)
+                && !found.contains(&Selection::Road(t))
+            {
+                found.insert(i + 1, Selection::Road(t));
+            }
+            i += 1;
+        }
         let i = match self.last_tap {
             Some((p, i)) if p.distance(click) <= radius / 2.0 && !found.is_empty() => {
                 (i + 1) % found.len()
@@ -465,6 +477,18 @@ pub fn candidates(view: &View, click: Pos2, radius: f32) -> Vec<Selection> {
     }
     hits.sort_by(|a, b| a.0.total_cmp(&b.0));
     hits.into_iter().map(|(_, s)| s).collect()
+}
+
+/// The other direction of `road`: the road between the same nodes the
+/// other way, of the same OSM way (if any).
+pub fn twin(network: &Network, road: RoadId) -> Option<RoadId> {
+    let r = &network.roads[road.0 as usize];
+    let way = |r: &rusthour_api::Road| r.osm.as_ref().map(|o| o.way);
+    let i = network
+        .roads
+        .iter()
+        .position(|s| s.from_node == r.to_node && s.to_node == r.from_node && way(s) == way(r))?;
+    Some(RoadId(u32::try_from(i).expect("road ids are u32")))
 }
 
 /// In edit mode: junctions within `radius` points of `click`, nearest
@@ -975,6 +999,43 @@ mod tests {
         assert_eq!(ins.selected, b);
         ins.tap(&view, viewport.center() + egui::vec2(-150.0, 150.0), true);
         assert_eq!(ins.selected, None);
+    }
+
+    #[test]
+    fn a_repeated_tap_on_a_road_selects_its_other_direction() {
+        let net = street(&[0.0, 100.0], &[(1, vec![])]);
+        // Drawn either side of the shared line, as placement puts twins.
+        let line = |y| vec![Point { x: 0.0, y }, Point { x: 100.0, y }];
+        let lines = vec![line(-1.75), line(1.75)];
+        let placement = Placement::new(&net);
+        let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0));
+        let view = View {
+            placement: &placement,
+            network: &net,
+            lines: &lines,
+            vehicles: &VehicleSnapshot::default(),
+            ahead_s: 0.0,
+            camera: Camera {
+                center: Pos2::ZERO,
+                scale: 1.0,
+            },
+            viewport,
+        };
+        // On the east-bound road's outer edge: the west-bound one is out of reach.
+        let at = viewport.center() + egui::vec2(50.0, 9.0);
+        assert_eq!(candidates(&view, at, MOUSE_RADIUS_PT).len(), 1);
+        let mut ins = Inspector::default();
+        let mut picked = vec![];
+        for _ in 0..3 {
+            ins.tap(&view, at, false);
+            picked.push(ins.selected);
+        }
+        let (a, b) = (
+            Some(Selection::Road(RoadId(0))),
+            Some(Selection::Road(RoadId(1))),
+        );
+        assert_eq!(picked, [a, b, a]);
+        assert_eq!(twin(&net, RoadId(1)), Some(RoadId(0)));
     }
 
     fn info(wait: WaitReason, speed_mps: f32) -> VehicleInfo {
