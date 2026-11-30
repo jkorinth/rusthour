@@ -223,7 +223,7 @@ extend them.
 | M5.1 | Network edit model (change controller, lanes, speed limits, close roads) as serializable patches, addressed by the stable ids from M5.0 | done | feat/M5.1-edit-model |
 | M5.2 | Roundabout controller with gap acceptance (driver-dependent); first moves `holds_at_red` and `holds_at_stop_sign` into the `Controller` trait (M4.6); ADR-0009, entry capacity below the HCM curve above about 300 veh/h circulating (queue discharge from standstill, a proposed follow-up) | done | feat/M5.2-roundabout |
 | M5.3 | Convert crossroads → roundabout edit, incl. geometry; ADR-0008 addendum M5.3 | done | feat/M5.3-roundabout-edit |
-| M5.4 | `rusthour-viz`: click-to-edit intersections, save edits as patch | todo | |
+| M5.4 | `rusthour-viz`: click-to-edit intersections, save edits as patch | claimed | feat/M5.4-viewer-edits |
 | M5.5 | Scenario file format (TOML): map, vehicle count, duration, seed(s) and network patches; demand and fleet-mix sections come with M6 and M4.3; fleet and driver mix, tuning and edits in now (ADR-0008 addendum M5.5); the viewer reads scenario files with M5.4/M6.5 | done | feat/M5.5-scenario-file |
 | M5.6 | Metrics collection in `stats` (travel time, delay, throughput, queues, edge flows) with minimal hot-loop overhead; definitions and cost in ADR-0010 (+1.3% instructions per step with metrics on, so the benches run with them off) | done | feat/M5.6-metrics |
 | M5.7 | `rusthour-cli run`: headless, multi-seed (parallel runs follow in M7.1) | done | feat/M5.7-multi-seed |
