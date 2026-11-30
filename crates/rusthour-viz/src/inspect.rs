@@ -4,9 +4,9 @@
 
 use eframe::egui::{self, Align2, Key, Pos2, Rect, Shape, Stroke, Vec2, pos2};
 use rusthour_api::{
-    DriverProfile, Gone, Network, Placement, Point, RoadClass, RoadId, RoadInfo, SignalSnapshot,
-    Simulation, StopCause, TurnType, VehicleClass, VehicleId, VehicleInfo, VehicleSnapshot,
-    WaitReason,
+    DriverProfile, Gone, Network, NodeId, Placement, Point, RoadClass, RoadId, RoadInfo,
+    SignalSnapshot, Simulation, StopCause, TurnType, VehicleClass, VehicleId, VehicleInfo,
+    VehicleSnapshot, WaitReason,
 };
 
 use crate::camera::{Camera, LANE_WIDTH_M};
@@ -38,6 +38,8 @@ const NARROW_PT: f32 = 880.0;
 pub enum Selection {
     Vehicle(VehicleId),
     Road(RoadId),
+    /// In edit mode only.
+    Junction(NodeId),
 }
 
 /// What the map view hands to picking and drawing, as drawn this frame.
@@ -71,6 +73,8 @@ impl View<'_> {
 pub struct Inspector {
     pub selected: Option<Selection>,
     pub following: bool,
+    /// Edit mode: taps pick junctions and roads, not vehicles.
+    pub editing: bool,
     collapsed: bool,
     /// The last description of the selected vehicle while it was alive.
     info: Option<VehicleInfo>,
@@ -91,6 +95,7 @@ impl Inspector {
         if s != self.selected {
             *self = Self {
                 selected: s,
+                editing: self.editing,
                 collapsed: self.collapsed,
                 epoch: self.epoch,
                 last_tap: self.last_tap,
@@ -143,7 +148,11 @@ impl Inspector {
         } else {
             MOUSE_RADIUS_PT
         };
-        let found = candidates(view, click, radius);
+        let found = if self.editing {
+            edit_candidates(view, click, radius)
+        } else {
+            candidates(view, click, radius)
+        };
         let i = match self.last_tap {
             Some((p, i)) if p.distance(click) <= radius / 2.0 && !found.is_empty() => {
                 (i + 1) % found.len()
@@ -172,6 +181,14 @@ impl Inspector {
             self.following = false;
         }
         target.filter(|_| self.following)
+    }
+
+    /// Keeps `s`, a road or junction, across a restart on an edited network
+    /// (its id there), where [`Self::update`] would drop it.
+    pub fn carry_over(&mut self, s: Option<Selection>, epoch: u32) {
+        self.select(s);
+        self.epoch = epoch;
+        self.refreshed_s = None;
     }
 
     /// Drops a selection from before a reset, and asks the simulation
@@ -220,6 +237,12 @@ impl Inspector {
                 let dark = Stroke::new(5.0, visuals.extreme_bg_color);
                 painter.add(Shape::closed_line(ring.clone(), dark));
                 painter.add(Shape::closed_line(ring, outline));
+            }
+            Some(Selection::Junction(n)) => {
+                let at = view.to_screen(view.network.nodes[n.0 as usize].position);
+                let radius = (2.0 * LANE_WIDTH_M * view.camera.scale).max(8.0) + 4.0;
+                painter.circle_stroke(at, radius, Stroke::new(5.0, visuals.extreme_bg_color));
+                painter.circle_stroke(at, radius, outline);
             }
             Some(Selection::Vehicle(id)) => {
                 if let Some(i) = view.vehicles.id.iter().position(|&v| v == id) {
@@ -270,21 +293,14 @@ impl Inspector {
         )
     }
 
-    /// The panel: top right on wide screens, a bottom sheet on narrow ones.
-    /// `time_scale` is the speed signals show at ([`crate::marks::signal_time_scale`]),
-    /// for the follow hint.
-    pub fn show_panel(
-        &mut self,
-        ctx: &egui::Context,
+    /// The panel's title and lines for `selected`.
+    fn title_and_lines(
+        &self,
+        selected: Selection,
         network: &Network,
         signals: &SignalSnapshot,
-        time_scale: f64,
-    ) {
-        let Some(selected) = self.selected else {
-            return;
-        };
-        let hint = self.follow_hint(time_scale);
-        let (title, lines) = match selected {
+    ) -> (String, Vec<String>) {
+        match selected {
             Selection::Vehicle(_) => {
                 let title = if self.following {
                     "Vehicle · following"
@@ -307,7 +323,30 @@ impl Inspector {
                 lines.extend(signal_text(signals, r).map(|t| format!("signal: {t}")));
                 (road_name(network, r), lines)
             }
+            Selection::Junction(n) => (
+                crate::edits::junction_name(network, n).unwrap_or_else(|| "Junction".to_owned()),
+                junction_lines(network, n),
+            ),
+        }
+    }
+
+    /// The panel: top right on wide screens, a bottom sheet on narrow ones.
+    /// `time_scale` is the speed signals show at ([`crate::marks::signal_time_scale`]),
+    /// for the follow hint.
+    /// `extra` adds to the panel, after the details (the edit controls).
+    pub fn show_panel(
+        &mut self,
+        ctx: &egui::Context,
+        network: &Network,
+        signals: &SignalSnapshot,
+        time_scale: f64,
+        extra: &mut dyn FnMut(&mut egui::Ui, Selection),
+    ) {
+        let Some(selected) = self.selected else {
+            return;
         };
+        let hint = self.follow_hint(time_scale);
+        let (title, lines) = self.title_and_lines(selected, network, signals);
         let screen = ctx.content_rect();
         let narrow = screen.width() < NARROW_PT;
         let area = egui::Area::new(egui::Id::unique("inspect_panel"));
@@ -373,6 +412,7 @@ impl Inspector {
                         for line in &lines {
                             ui.label(line);
                         }
+                        extra(ui, selected);
                     });
                 follow_hint_line(ui, hint);
             });
@@ -419,6 +459,55 @@ pub fn candidates(view: &View, click: Pos2, radius: f32) -> Vec<Selection> {
     }
     hits.sort_by(|a, b| a.0.total_cmp(&b.0));
     hits.into_iter().map(|(_, s)| s).collect()
+}
+
+/// In edit mode: junctions within `radius` points of `click`, nearest
+/// first, then roads as [`candidates`] finds them; never vehicles.
+pub fn edit_candidates(view: &View, click: Pos2, radius: f32) -> Vec<Selection> {
+    let reach = radius + 2.0 * LANE_WIDTH_M * view.camera.scale;
+    let mut at_roads = vec![false; view.network.nodes.len()];
+    for r in &view.network.roads {
+        at_roads[r.from_node.0 as usize] = true;
+        at_roads[r.to_node.0 as usize] = true;
+    }
+    let mut hits: Vec<(f32, Selection)> = (view.network.nodes.iter().zip(at_roads))
+        .enumerate()
+        .filter(|(_, (_, used))| *used)
+        .filter_map(|(i, (node, _))| {
+            let d = view.to_screen(node.position).distance(click);
+            let id = NodeId(u32::try_from(i).expect("node ids are u32"));
+            (d <= reach).then_some((d, Selection::Junction(id)))
+        })
+        .collect();
+    hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let no_vehicles = View {
+        vehicles: &VehicleSnapshot::default(),
+        ..*view
+    };
+    (hits.into_iter().map(|(_, s)| s))
+        .chain(candidates(&no_vehicles, click, radius))
+        .collect()
+}
+
+/// A junction's roads and controls, for the panel.
+fn junction_lines(network: &Network, node: NodeId) -> Vec<String> {
+    let into: Vec<_> = (network.roads.iter())
+        .filter(|r| r.to_node == node)
+        .collect();
+    let out = (network.roads.iter())
+        .filter(|r| r.from_node == node)
+        .count();
+    let mut controls: Vec<&str> = Vec::new();
+    for r in &into {
+        let c = crate::edits::control_text(r.end_control);
+        if !controls.contains(&c) {
+            controls.push(c);
+        }
+    }
+    vec![
+        format!("{} roads in, {out} out", into.len()),
+        format!("control: {}", controls.join(", ")),
+    ]
 }
 
 fn segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
@@ -775,6 +864,17 @@ mod tests {
     /// Picks at world point `(x, y)` (meters, `y` north) at 1 point per meter,
     /// the camera on the origin.
     fn pick(net: &Network, snap: &VehicleSnapshot, x: f32, y: f32, radius: f32) -> Vec<Selection> {
+        pick_with(candidates, net, snap, (x, y), radius)
+    }
+
+    /// As [`pick`], with picker `f`.
+    fn pick_with(
+        f: fn(&View, Pos2, f32) -> Vec<Selection>,
+        net: &Network,
+        snap: &VehicleSnapshot,
+        (x, y): (f32, f32),
+        radius: f32,
+    ) -> Vec<Selection> {
         let placement = Placement::new(net);
         let lines: Vec<_> = net.roads.iter().map(|r| r.geometry.clone()).collect();
         let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0));
@@ -790,7 +890,21 @@ mod tests {
             },
             viewport,
         };
-        candidates(&view, viewport.center() + egui::vec2(x, -y), radius)
+        f(&view, viewport.center() + egui::vec2(x, -y), radius)
+    }
+
+    #[test]
+    fn edit_mode_picks_the_junction_first_and_never_a_vehicle() {
+        let net = east(1);
+        let snap = snapshot(&[(0, 95.0)]);
+        let edit = |x, y| pick_with(edit_candidates, &net, &snap, (x, y), MOUSE_RADIUS_PT);
+        // At the road's end, under a vehicle: the junction, then the road.
+        assert_eq!(
+            edit(99.0, 0.0),
+            [Selection::Junction(NodeId(1)), Selection::Road(RoadId(0))]
+        );
+        // Mid-road: only the road.
+        assert_eq!(edit(50.0, 0.0), [Selection::Road(RoadId(0))]);
     }
 
     #[test]

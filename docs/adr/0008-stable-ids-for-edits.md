@@ -536,3 +536,49 @@ The decisions M5.1 took where the ADR left room.
 - The viewer doesn't read scenario files yet: it has no patch support or
   seed setting to map them onto; M5.4 (patches) and M6.5 (scenario picker)
   bring those.
+
+## Addendum (M5.4): editing in the viewer
+
+- **Edit list:** the viewer keeps one list of `Edit`s, the shape of a
+  patch's (and a scenario's) `[[edit]]` entries, and the map as loaded.
+  Every change to the list (add, undo, remove one, drop the failing ones,
+  load) applies the whole list to that map with `apply` and restarts the
+  simulation on the result with the same seed, population and mix, as
+  "Reset" does (§4: no undo, always rebuilt). A selected road or junction
+  stays selected through its key.
+- **Ids:** `<kind>-<n>` with the smallest free `n` from 1; kinds `control`,
+  `roundabout`, `speed`, `lanes`, `close`, `reopen`. Renaming is left out.
+- **Unmatched edits (the open question of §2, strict rule):** a list that
+  fails doesn't run; the viewer keeps running the last list that applied
+  and shows every `PatchError` with the failing edits marked. "Drop the
+  failing edits" removes them from the list, a visible change saved with
+  the next save; nothing is dropped otherwise. For a duplicate id the later
+  edit is the failing one. A patch file that can't be parsed loads nothing.
+  The CLI only errors, as before.
+- **Junctions** are selectable in edit mode only, nearest first within the
+  pick radius plus two lane widths, then roads; vehicles aren't picked
+  there. Items without a key say they can't be edited. The demo town now
+  carries negative OSM ids (§1), so it can be edited.
+- **Marks:** roads an edit targets, and a roundabout's ring roads, are drawn
+  dashed green, and edited junctions circled in green, apart from the solid
+  red of stuck removals and the selection's outline.
+- **Saving:** natively, "Save patch" writes `<area>-edits-<YYYYMMDD-HHMMSS>.toml`
+  (UTC) next to the map (the working directory for the demo), with the
+  loaded map's `[map]`; the `.rhnet` source date is written as stored,
+  `unknown` if it has none, so `rusthour run --patch` sees the same map.
+  No file dialog (no new dependency). `rusthour-viz --patch <file>` is
+  repeatable; the first apply uses the patches as loaded, so a patch made on
+  another map gets the `OtherMap` warning, and saving stamps the current map.
+- **Web:** "Download patch" (a Blob link), "Open patch…" (a file input) and
+  `?patch=<url>` (percent-decoded, fetched relative to the page).
+- **Messages:** errors are listed in full under the list, with "Drop the
+  failing edits" beside "Undo" so a long hint never hides it; warnings are
+  folded under "N warning(s)". A roundabout's list entry names its arms'
+  streets, since its junction is gone once converted.
+- **File shape:** `toml::to_string` writes keys as sub-tables
+  (`[edit.junction]`, `[[edit.arms]]`) rather than the inline tables of
+  hand-written patches; both read the same. The saved roundabout on
+  bensheim-5km plus a speed limit and a closure gives the same
+  `network_hash` in `rusthour run` as the example patch with the same edits.
+- **Not stored:** the road names (the optional `name` of the M5.1
+  addendum); the list shows them from the map instead.

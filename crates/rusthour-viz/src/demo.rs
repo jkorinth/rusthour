@@ -1,6 +1,6 @@
 //! A small hand-built town grid, shown when no `.rhnet` map is given or found.
 
-use rusthour_api::{Connection, Network, Node, NodeId, Point, Road, RoadId};
+use rusthour_api::{Connection, Network, Node, NodeId, OsmWayPart, Point, Road, RoadId};
 
 use crate::camera::LANE_WIDTH_M;
 use crate::map::MapSource;
@@ -14,6 +14,8 @@ const SPEED_MPS: f64 = 50.0 / 3.6;
 
 /// A 5 × 4 grid of two-way streets; the middle east–west street has two
 /// lanes per direction, all others one. Every turn but a U-turn is allowed.
+/// Nodes and streets carry negative OSM ids, the OSM convention for objects
+/// not in the database, so edits can address them (ADR-0008 §1).
 pub fn map() -> MapSource {
     let id = |col: u32, row: u32| NodeId(row * COLUMNS + col);
     let pos = |n: NodeId| Point {
@@ -23,14 +25,21 @@ pub fn map() -> MapSource {
     let nodes = (0..COLUMNS * ROWS)
         .map(|i| Node {
             position: pos(NodeId(i)),
-            osm_node: None,
+            osm_node: Some(osm_node(NodeId(i))),
         })
         .collect();
 
     let mut roads = Vec::new();
     let mut street = |a: NodeId, b: NodeId, lanes: u8| {
+        let way = -1 - i64::try_from(roads.len() / 2).expect("a small grid");
         for (from, to) in [(a, b), (b, a)] {
-            roads.push(one_way(from, to, pos(from), pos(to), lanes));
+            let mut road = one_way(from, to, pos(from), pos(to), lanes);
+            road.osm = Some(OsmWayPart {
+                way,
+                from_node: osm_node(from),
+                to_node: osm_node(to),
+            });
+            roads.push(road);
         }
     };
     for row in 0..ROWS {
@@ -73,6 +82,11 @@ pub fn map() -> MapSource {
         attribution_url: None,
         source_date: None,
     }
+}
+
+/// Node `n`'s made-up OSM id.
+fn osm_node(n: NodeId) -> i64 {
+    -1 - i64::from(n.0)
 }
 
 /// One direction of a street: its centerline sits right of the street's

@@ -3384,6 +3384,7 @@ dependencies = [
  "rusthour-import",
  "serde",
  "serde_json",
+ "toml",
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",

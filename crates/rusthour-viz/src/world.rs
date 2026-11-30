@@ -10,7 +10,7 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Galley, Key, Mesh, Pos2, Rect, Sense, Shape, Ui, Vec2, epaint,
     pos2,
 };
-use rusthour_api::{Network, Placement, Point, RoadId, VehicleSnapshot};
+use rusthour_api::{Network, NodeId, Placement, Point, RoadId, VehicleSnapshot};
 
 use crate::camera::{Camera, LANE_WIDTH_M};
 use crate::colors::{self, ColorBy};
@@ -26,6 +26,9 @@ pub(crate) const ROAD_COLOR: Color32 = Color32::from_gray(0x8a);
 const HOT_ROAD_COLOR: Color32 = Color32::from_rgb(0xe0, 0x20, 0x20);
 /// Width of the hot-road overlay, in screen points.
 const HOT_ROAD_WIDTH_PT: f32 = 4.0;
+/// Edited roads and junctions are marked in this green, dashed, apart from
+/// the solid red of stuck removals and the outline of the selection.
+const EDITED_COLOR: Color32 = Color32::from_rgb(0x22, 0xc5, 0x5e);
 /// Drawn width of a car, in meters; other classes have their own.
 pub const VEHICLE_WIDTH_M: f32 = 1.8;
 /// Smallest drawn vehicle, in screen points, so traffic stays visible when
@@ -58,7 +61,8 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Scroll, pinch, + / -", "Zoom"),
     (
         "Click, tap",
-        "Select a vehicle or road; again on the spot for the next one",
+        "Select a vehicle or road (in edit mode a junction or road); again on the spot for \
+         the next one",
     ),
     ("C", "Follow the selected vehicle"),
     ("Home, F, 0", "Fit the map"),
@@ -98,6 +102,8 @@ pub struct World {
     signs: Vec<marks::Sign>,
     /// What the vehicle colour shows.
     pub color_by: ColorBy,
+    /// Roads and junctions the running edits touch.
+    pub edited: (Vec<RoadId>, Vec<NodeId>),
 }
 
 impl World {
@@ -131,7 +137,14 @@ impl World {
             galleys_ppp: 0.0,
             labels,
             color_by: ColorBy::default(),
+            edited: (Vec::new(), Vec::new()),
         }
+    }
+
+    /// Tessellates an edited `network`, keeping the view.
+    pub fn rebuild(&mut self, network: &Network) {
+        let old = std::mem::replace(self, Self::new(network));
+        (self.camera, self.touch, self.color_by) = (old.camera, old.touch, old.color_by);
     }
 
     /// Resets the view to show the whole map.
@@ -291,6 +304,7 @@ impl World {
             painter.add(Shape::mesh(dividers));
         }
         draw_hot_roads(painter, camera, viewport, &self.lines, &traffic.stuck_roads);
+        self.draw_edited(painter, traffic.network(), camera, viewport);
         let marks = marks::Marks {
             placement: &self.placement,
             network: traffic.network(),
@@ -304,6 +318,29 @@ impl World {
             traffic.pacer.is_paused(),
         );
         marks.signals(painter, &traffic.signals, time_scale, hover)
+    }
+
+    /// Dashes along the edited roads and circles round the edited junctions.
+    fn draw_edited(
+        &self,
+        painter: &egui::Painter,
+        network: &Network,
+        camera: Camera,
+        viewport: Rect,
+    ) {
+        let to_screen = camera.mesh_transform(viewport);
+        let stroke = egui::Stroke::new(3.0, EDITED_COLOR);
+        for road in &self.edited.0 {
+            let line: Vec<Pos2> = (self.lines[road.0 as usize].iter())
+                .map(|&p| to_screen * to_mesh(p))
+                .collect();
+            painter.extend(Shape::dashed_line(&line, stroke, 8.0, 5.0));
+        }
+        for node in &self.edited.1 {
+            let at = to_screen * to_mesh(network.nodes[node.0 as usize].position);
+            let radius = (2.0 * LANE_WIDTH_M * camera.scale).max(8.0);
+            painter.circle_stroke(at, radius, stroke);
+        }
     }
 
     /// One mesh for all vehicles on screen, in screen points.

@@ -15,6 +15,7 @@ rusthour-import.workspace = true
 eframe = "0.37"
 serde.workspace = true
 serde_json.workspace = true
+toml = { workspace = true, features = ["display"] }
 # Already in eframe's tree: `Instant` that also works in the browser.
 web-time = "1.1"
 
@@ -23,10 +24,16 @@ wasm-bindgen-futures = "0.4"
 # Already in eframe's tree; fetch with download progress needs streams.
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
+  "Blob",
+  "BlobPropertyBag",
   "CssStyleDeclaration",
   "Document",
   "Element",
+  "File",
+  "FileList",
+  "HtmlAnchorElement",
   "HtmlElement",
+  "HtmlInputElement",
   "Location",
   "ReadableStream",
   "ReadableStreamDefaultReader",
@@ -34,6 +41,7 @@ web-sys = { version = "0.3", features = [
   "RequestCache",
   "RequestInit",
   "Response",
+  "Url",
   "Window",
 ] }
 
