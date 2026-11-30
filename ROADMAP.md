@@ -224,7 +224,7 @@ extend them.
 | M5.2 | Roundabout controller with gap acceptance (driver-dependent); first moves `holds_at_red` and `holds_at_stop_sign` into the `Controller` trait (M4.6); ADR-0009, entry capacity below the HCM curve above about 300 veh/h circulating (queue discharge from standstill, a proposed follow-up) | done | feat/M5.2-roundabout |
 | M5.3 | Convert crossroads → roundabout edit, incl. geometry; ADR-0008 addendum M5.3 | done | feat/M5.3-roundabout-edit |
 | M5.4 | `rusthour-viz`: click-to-edit intersections, save edits as patch | todo | |
-| M5.5 | Scenario file format (TOML): map, vehicle count, duration, seed(s) and network patches; demand and fleet-mix sections come with M6 and M4.3 | todo | |
+| M5.5 | Scenario file format (TOML): map, vehicle count, duration, seed(s) and network patches; demand and fleet-mix sections come with M6 and M4.3 | claimed | feat/M5.5-scenario-file |
 | M5.6 | Metrics collection in `stats` (travel time, delay, throughput, queues, edge flows) with minimal hot-loop overhead | todo | |
 | M5.7 | `rusthour-cli run`: headless, multi-seed (parallel runs follow in M7.1) | todo | |
 | M5.8 | `rusthour-cli compare A B`: means, confidence intervals, effect sizes | todo | |
