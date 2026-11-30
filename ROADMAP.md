@@ -225,7 +225,7 @@ extend them.
 | M5.3 | Convert crossroads → roundabout edit, incl. geometry; ADR-0008 addendum M5.3 | done | feat/M5.3-roundabout-edit |
 | M5.4 | `rusthour-viz`: click-to-edit intersections, save edits as patch | todo | |
 | M5.5 | Scenario file format (TOML): map, vehicle count, duration, seed(s) and network patches; demand and fleet-mix sections come with M6 and M4.3; fleet and driver mix, tuning and edits in now (ADR-0008 addendum M5.5); the viewer reads scenario files with M5.4/M6.5 | done | feat/M5.5-scenario-file |
-| M5.6 | Metrics collection in `stats` (travel time, delay, throughput, queues, edge flows) with minimal hot-loop overhead | todo | |
+| M5.6 | Metrics collection in `stats` (travel time, delay, throughput, queues, edge flows) with minimal hot-loop overhead | claimed | feat/M5.6-metrics |
 | M5.7 | `rusthour-cli run`: headless, multi-seed (parallel runs follow in M7.1) | todo | |
 | M5.8 | `rusthour-cli compare A B`: means, confidence intervals, effect sizes | todo | |
 | M5.9 | Scenario + patch → CLI comparison end-to-end | todo | |
