@@ -3,11 +3,13 @@
 
 use std::sync::{Arc, Mutex};
 
+use eframe::wasm_bindgen::closure::Closure;
 use eframe::wasm_bindgen::{JsCast as _, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    HtmlElement, ReadableStreamDefaultReader, ReadableStreamReadResult, RequestCache, RequestInit,
-    Response,
+    Blob, BlobPropertyBag, HtmlAnchorElement, HtmlElement, HtmlInputElement,
+    ReadableStreamDefaultReader, ReadableStreamReadResult, RequestCache, RequestInit, Response,
+    Url,
 };
 
 use crate::{Loaded, Progress, manifest};
@@ -50,7 +52,10 @@ pub fn install_panic_hook() {
 /// Fetches the map to show and hands it to the app through `progress`.
 pub async fn load(progress: Arc<Mutex<Progress>>) {
     let loaded = fetch_map(&progress).await;
-    progress.lock().expect("not poisoned").result = Some(loaded);
+    let patches = fetch_patch().await;
+    let mut p = progress.lock().expect("not poisoned");
+    p.patches = patches;
+    p.result = Some(loaded);
 }
 
 async fn fetch_map(progress: &Mutex<Progress>) -> Loaded {
@@ -104,6 +109,72 @@ async fn fetch_map(progress: &Mutex<Progress>) -> Loaded {
             entry.area
         )),
     }
+}
+
+/// Fetches the page's `?patch=<url>` (percent-encoded, relative to the
+/// page), to apply once the map is shown.
+async fn fetch_patch() -> Vec<crate::PatchFile> {
+    let Some(search) = web_sys::window().and_then(|w| w.location().search().ok()) else {
+        return Vec::new();
+    };
+    let Some(url) = manifest::query_param(&search, "patch") else {
+        return Vec::new();
+    };
+    let url = js_sys::decode_uri_component(url).map_or_else(|_| url.to_owned(), String::from);
+    let text = match fetch(&url, true, |_| ()).await {
+        Ok(Some(bytes)) => String::from_utf8(bytes).map_err(|_| "not a text file".to_owned()),
+        Ok(None) => Err("not found (HTTP 404)".to_owned()),
+        Err(e) => Err(e),
+    };
+    vec![(url, text)]
+}
+
+/// Lets the user pick a patch file; once read, it lands in `slot`.
+pub fn pick_patch(slot: Arc<Mutex<Option<crate::PatchFile>>>) {
+    let Some(input) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.create_element("input").ok())
+        .and_then(|e| e.dyn_into::<HtmlInputElement>().ok())
+    else {
+        return;
+    };
+    input.set_type("file");
+    input.set_accept(".toml,.json");
+    let picked = input.clone();
+    let on_change = Closure::once_into_js(move || {
+        let Some(file) = picked.files().and_then(|f| f.get(0)) else {
+            return;
+        };
+        wasm_bindgen_futures::spawn_local(async move {
+            let text = JsFuture::from(file.text())
+                .await
+                .map(|t| t.as_string().unwrap_or_default())
+                .map_err(|e| js_error(&e));
+            *slot.lock().expect("not poisoned") = Some((file.name(), text));
+        });
+    });
+    input.set_onchange(Some(on_change.unchecked_ref()));
+    input.click();
+}
+
+/// Offers `text` as a download named `name`.
+pub fn download(name: &str, text: &str) -> Result<(), String> {
+    let parts = js_sys::Array::of1(&JsValue::from_str(text));
+    let options = BlobPropertyBag::new();
+    options.set_type("application/toml");
+    let blob =
+        Blob::new_with_str_sequence_and_options(&parts, &options).map_err(|e| js_error(&e))?;
+    let url = Url::create_object_url_with_blob(&blob).map_err(|e| js_error(&e))?;
+    let link: HtmlAnchorElement = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.create_element("a").ok())
+        .and_then(|e| e.dyn_into().ok())
+        .ok_or("no document")?;
+    link.set_href(&url);
+    link.set_download(name);
+    link.click();
+    let _ = Url::revoke_object_url(&url);
+    Ok(())
 }
 
 /// The page's `?road=<id>`, to select once the map is shown.

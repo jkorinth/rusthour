@@ -213,7 +213,8 @@ To study your own edit, copy it and change the patch. `--duration 10min
 Natively, `cargo run -p rusthour-viz --release -- --map <file.rhnet>` opens a
 window showing that map (see "Importing an area yourself" below); without
 `--map` it shows a demo town grid. `--road <id>` selects and centres a road,
-e.g. one from `stuck_roads`. On Linux it needs a running X11 or Wayland
+e.g. one from `stuck_roads`; `--patch <file>` loads network edits (see
+"Editing the network"). On Linux it needs a running X11 or Wayland
 session; no extra system packages are needed to build it.
 
 In the browser, build with [Trunk](https://trunkrs.dev)
@@ -285,6 +286,36 @@ vehicles and mean speed, removals, the delay of each movement against the
 expected one, and its signal. "Follow" or `C` keeps the camera on the
 selected vehicle (best below 30×); a pan stops following, and `Esc` closes
 the shortcut list, else clears the selection.
+
+### Editing the network
+
+"✏ Edit" at the top turns on edit mode: a click or tap then selects a
+junction or road (not a vehicle), and its panel offers the edits:
+
+- **Junction:** its control (none, give way, stop or signals, for every road
+  into it), or a roundabout in its place (ring radius 5–50 m, 1–3 lanes).
+- **Road (one direction):** speed limit, lane count, close or reopen.
+
+Each edit gets an id such as `speed-1` or `roundabout-1` and goes into the
+"Edits" list. Every change to the list restarts the simulation on the map
+with all the listed edits applied, as "Reset" does; edited roads and
+junctions are marked in dashed green. "Undo" removes the last edit, ✕ any
+one. If the edits fail, for example a roundabout whose arms would be too
+short, the list says which and why, the simulation keeps running the last
+edits that worked, and "Drop the failing edits" takes them out of the list.
+
+"Save patch" writes the list as a patch file next to the map, named
+`<area>-edits-<date>-<time>.toml` (in UTC); `rusthour run --map <map>
+--patch <file>` runs exactly that network. `rusthour-viz --patch <file>`
+(repeatable, applied in order, as for `rusthour run`) opens the viewer with
+a patch's edits listed. A patch keeps the map it was made on; on a newer
+import of the area its edits find their roads and junctions by OSM id, and
+an edit whose target is gone fails until you drop or fix it. The demo town
+has made-up ids, so it can be edited too.
+
+In the browser, "Download patch" saves the file, "Open patch…" loads one,
+and `?patch=<url>` loads one from the web (e.g.
+`?map=bensheim-5km&patch=edits.toml`, relative to the page).
 
 For bug reports: the version, build kind and commit (e.g. "v0.4.0 · dev ·
 1a2b3c4") are at the bottom of the shortcut list (`?`), and on the

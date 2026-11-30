@@ -3,6 +3,8 @@
 mod camera;
 mod colors;
 mod demo;
+mod edit_ui;
+mod edits;
 mod frame_stats;
 mod inspect;
 mod labels;
@@ -24,6 +26,7 @@ use eframe::egui::{self, Align2, Key};
 
 use frame_stats::FrameTimes;
 use map::MapSource;
+use rusthour_api::Target;
 use traffic::Traffic;
 use world::World;
 
@@ -68,10 +71,15 @@ pub struct Progress {
     pub maps: Vec<String>,
     /// Set when the loader is done.
     pub result: Option<Loaded>,
+    /// Patch files to apply once the map is shown (`?patch=`).
+    pub patches: Vec<PatchFile>,
     /// "Preparing map…" has been shown: decoding blocks the (browser's only)
     /// thread, so the text goes up one frame before it starts.
     pub preparing: bool,
 }
+
+/// A patch file's name and text, or why it couldn't be read.
+pub type PatchFile = (String, Result<String, String>);
 
 /// ADR-0003 §5: Loading → Ready | Failed.
 enum State {
@@ -102,6 +110,7 @@ impl State {
         let mut state = Self::from_loaded(p.result.take().unwrap_or(Loaded::Demo(None)));
         if let Self::Ready(v) = &mut state {
             v.maps = std::mem::take(&mut p.maps);
+            v.load_patches(&std::mem::take(&mut p.patches));
         }
         state
     }
@@ -123,10 +132,30 @@ struct Viewer {
     /// Areas the map selector offers; empty hides it.
     maps: Vec<String>,
     inspect: inspect::Inspector,
+    /// The network edits, applied to the map as loaded.
+    edits: edits::Edits,
+    draft: edit_ui::Draft,
+    /// Where the last save went, or why it failed.
+    saved: Option<String>,
+    /// Native: where "Save patch" writes, next to the map.
+    #[cfg(not(target_arch = "wasm32"))]
+    patch_dir: std::path::PathBuf,
+    /// Web: the patch file the user picked, once read.
+    #[cfg(target_arch = "wasm32")]
+    picked: Arc<Mutex<Option<PatchFile>>>,
 }
 
 impl Viewer {
     fn new(map: MapSource, note: Option<String>) -> Result<Self, String> {
+        let made_on = rusthour_api::MapRef {
+            area: map.name.clone(),
+            // As the importer writes it, so the CLI sees the same map.
+            source_date: map
+                .source_date
+                .clone()
+                .unwrap_or_else(|| "unknown".to_owned()),
+        };
+        let edits = edits::Edits::new(map.network.clone(), made_on);
         let traffic = Traffic::new(map.network)
             .map_err(|e| format!("The map “{}” is not a valid network: {e}.", map.name))?;
         let net = traffic.network();
@@ -141,7 +170,178 @@ impl Viewer {
             note,
             maps: Vec::new(),
             inspect: inspect::Inspector::default(),
+            edits,
+            draft: edit_ui::Draft::default(),
+            saved: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            patch_dir: std::path::PathBuf::from("."),
+            #[cfg(target_arch = "wasm32")]
+            picked: Arc::default(),
         })
+    }
+
+    /// Restarts on the map with the edit list applied, as `patches` (the
+    /// list as loaded) or as one patch; if it fails, keeps running and lists
+    /// the errors.
+    fn rerun(&mut self, patches: Option<&[rusthour_api::Patch]>) {
+        let patches = patches.map_or_else(|| vec![self.edits.patch()], <[_]>::to_vec);
+        let (network, refs, warnings) = match self.edits.apply(&patches) {
+            Ok(applied) => applied,
+            Err(errors) => {
+                self.edits.errors = errors;
+                return;
+            }
+        };
+        // The selection by key, to find it again on the new network.
+        let old = &self.edits.refs;
+        let key = match self.inspect.selected {
+            Some(inspect::Selection::Road(r)) => old.road_ref(r).cloned().map(Target::Road),
+            Some(inspect::Selection::Junction(n)) => old.node_ref(n).cloned().map(Target::Node),
+            _ => None,
+        };
+        if let Err(e) = self.traffic.restart_on(network) {
+            self.edits.errors = vec![rusthour_api::PatchError::Map(e)];
+            return;
+        }
+        self.edits.ran(refs, &warnings);
+        let net = self.traffic.network();
+        self.stats = (
+            std::mem::take(&mut self.stats.0),
+            net.nodes.len(),
+            net.roads.len(),
+        );
+        self.world.rebuild(net);
+        self.world.edited = self.edits.marked.clone();
+        let new = &self.edits.refs;
+        let selected = match key {
+            Some(Target::Road(k)) => new.road(&k).ok().map(inspect::Selection::Road),
+            Some(Target::Node(k)) => new.node(&k).ok().map(inspect::Selection::Junction),
+            _ => None,
+        };
+        self.inspect.carry_over(selected, self.traffic.epoch);
+    }
+
+    /// Replaces the edit list with `files`' edits, in order, and turns on
+    /// edit mode to show them; a file that can't be read loads nothing.
+    fn load_patches(&mut self, files: &[PatchFile]) {
+        if files.is_empty() {
+            return;
+        }
+        let mut patches = Vec::new();
+        for (name, text) in files {
+            let json = std::path::Path::new(name)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+            match text
+                .as_deref()
+                .map_err(Clone::clone)
+                .and_then(|t| edits::parse(t, json))
+            {
+                Ok(p) => patches.push(p),
+                Err(e) => {
+                    self.note = Some(format!(
+                        "{name} is not a usable patch, so no edits were loaded: {e}"
+                    ));
+                    return;
+                }
+            }
+        }
+        self.edits.list = patches.iter().flat_map(|p| p.edits.clone()).collect();
+        self.inspect.editing = true;
+        // As loaded, so a patch made on another map says so.
+        self.rerun(Some(&patches));
+    }
+
+    /// In edit mode, the edit list `below` the controls (screen y); returns
+    /// its bottom, or `below` outside edit mode.
+    fn show_edit_list(&mut self, ctx: &egui::Context, below: f32) -> f32 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let picked = self.picked.lock().expect("not poisoned").take();
+            if let Some(file) = picked {
+                self.load_patches(&[file]);
+            }
+        }
+        if !self.inspect.editing {
+            return below;
+        }
+        let (action, bottom) = edit_ui::list_window(
+            ctx,
+            &self.edits,
+            self.traffic.network(),
+            self.saved.as_deref(),
+            below,
+        );
+        if let Some(action) = action {
+            self.on_list(action);
+        }
+        bottom
+    }
+
+    /// The selection's panel, with the edits it offers in edit mode.
+    fn show_panel(&mut self, ctx: &egui::Context, time_scale: f64) {
+        let mut new_edit = None;
+        let (editing, edits, draft) = (self.inspect.editing, &self.edits, &mut self.draft);
+        let network = self.traffic.network();
+        self.inspect.show_panel(
+            ctx,
+            network,
+            &self.traffic.signals,
+            time_scale,
+            &mut |ui, s| {
+                if editing {
+                    new_edit = edit_ui::controls(ui, s, edits, network, draft);
+                }
+            },
+        );
+        if let Some(edit) = new_edit {
+            self.push_edit(edit);
+        }
+    }
+
+    /// Adds `edit` and restarts with it.
+    fn push_edit(&mut self, edit: rusthour_api::Edit) {
+        self.edits.list.push(edit);
+        self.rerun(None);
+    }
+
+    /// Carries out the edit list's `action`.
+    fn on_list(&mut self, action: edit_ui::ListAction) {
+        use edit_ui::ListAction;
+        match action {
+            ListAction::Undo => drop(self.edits.list.pop()),
+            ListAction::Remove(i) => drop(self.edits.list.remove(i)),
+            ListAction::DropFailing => self.edits.drop_failing(),
+            ListAction::Save => return self.save(),
+            ListAction::Open => {
+                #[cfg(target_arch = "wasm32")]
+                web::pick_patch(Arc::clone(&self.picked));
+                return;
+            }
+        }
+        self.rerun(None);
+    }
+
+    /// Writes the edit list next to the map, with the time in its name.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save(&mut self) {
+        let path = self
+            .patch_dir
+            .join(edits::file_name(&self.stats.0, unix_now()));
+        self.saved = Some(match std::fs::write(&path, self.edits.to_toml()) {
+            Ok(()) => format!("Saved to {}", path.display()),
+            Err(e) => format!("Could not save {}: {e}", path.display()),
+        });
+    }
+
+    /// Downloads the edit list, with the time in its name.
+    #[cfg(target_arch = "wasm32")]
+    fn save(&mut self) {
+        let name = edits::file_name(&self.stats.0, unix_now());
+        self.saved = Some(match web::download(&name, &self.edits.to_toml()) {
+            Ok(()) => format!("Downloaded {name}"),
+            Err(e) => format!("Could not download {name}: {e}"),
+        });
     }
 
     /// Selects and centres the road with id `text` (`--road`, `?road=`), or
@@ -168,6 +368,13 @@ impl Viewer {
             }
         }
     }
+}
+
+/// Seconds since 1970 (UTC), for the name of a saved patch.
+fn unix_now() -> u64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Starts loading the map, again on "Retry".
@@ -203,16 +410,19 @@ struct App {
     load: Load,
     /// The road to select once a map is shown (`--road`, `?road=`).
     road: Option<String>,
+    /// Patch files to apply once a map is shown (`--patch`).
+    patches: Vec<PatchFile>,
     show_help: bool,
     debug: Debug,
 }
 
 impl App {
-    fn new(state: State, load: Load, road: Option<String>) -> Self {
+    fn new(state: State, load: Load, road: Option<String>, patches: Vec<PatchFile>) -> Self {
         Self {
             state,
             load,
             road,
+            patches,
             show_help: false,
             debug: Debug::default(),
         }
@@ -260,6 +470,11 @@ impl eframe::App for App {
         {
             v.show_road(&road);
         }
+        if let State::Ready(v) = &mut self.state
+            && !self.patches.is_empty()
+        {
+            v.load_patches(&std::mem::take(&mut self.patches));
+        }
         match &mut self.state {
             State::Loading(progress) => {
                 let p = progress.lock().expect("not poisoned");
@@ -270,8 +485,9 @@ impl eframe::App for App {
             State::Failed(message) => match show_failed(ui, message) {
                 Some(FailedAction::Retry) => self.state = (self.load)(),
                 Some(FailedAction::Demo) => {
-                    // The road id belongs to the map that failed.
+                    // The road id and the patches belong to the map that failed.
                     self.road = None;
+                    self.patches.clear();
                     self.state = State::from_loaded(Loaded::Demo(None));
                 }
                 None => {}
@@ -730,6 +946,21 @@ fn show_ready(
                     if ui.button("Shortcuts (?)").clicked() {
                         *show_help = !*show_help;
                     }
+                    let editing = v.inspect.editing;
+                    if ui
+                        .selectable_label(editing, "✏ Edit")
+                        .on_hover_text(
+                            "Edit mode: tap a junction or road to change it; the edits \
+                             restart the simulation and save as a patch",
+                        )
+                        .clicked()
+                    {
+                        v.inspect.editing = !editing;
+                        // Vehicles can't be edited; a junction only shows in edit mode.
+                        if !matches!(v.inspect.selected, Some(inspect::Selection::Road(_))) {
+                            v.inspect.select(None);
+                        }
+                    }
                     let by = &mut v.world.color_by;
                     egui::ComboBox::from_id_salt("color_by")
                         .selected_text(format!("colour: {}", by.label()))
@@ -748,6 +979,7 @@ fn show_ready(
         .rect;
 
     let below = show_note(&ctx, &mut v.note, controls.bottom());
+    let below = v.show_edit_list(&ctx, below);
 
     egui::Area::new(egui::Id::unique("attribution"))
         .anchor(Align2::RIGHT_BOTTOM, [-4.0, -4.0])
@@ -769,8 +1001,7 @@ fn show_ready(
     v.inspect.update(&v.traffic, ctx.input(|i| i.time));
     let pacer = &v.traffic.pacer;
     let shown = marks::signal_time_scale(pacer.scale(), pacer.achieved_scale(), pacer.is_paused());
-    v.inspect
-        .show_panel(&ctx, v.traffic.network(), &v.traffic.signals, shown);
+    v.show_panel(&ctx, shown);
 
     show_shortcuts(&ctx, show_help, debug, below);
     chosen
@@ -831,14 +1062,24 @@ fn show_shortcuts(ctx: &egui::Context, show_help: &mut bool, debug: &mut Debug, 
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
-    const USAGE: &str = "Usage: rusthour-viz [--map <file.rhnet>] [--road <id>]\n\n\
+    const USAGE: &str = "Usage: rusthour-viz [--map <file.rhnet>] [--road <id>] [--patch <file>]...\n\n\
                          Without --map, shows a demo network. --road selects and centres \
-                         a road, e.g. one from `rusthour run --report-stuck`.";
+                         a road, e.g. one from `rusthour run --report-stuck`. --patch applies \
+                         a patch file's edits (TOML, or JSON if it ends in .json), as \
+                         `rusthour run --patch` does; repeat it for several, applied in order.";
     START.get_or_init(std::time::Instant::now);
     let mut args = std::env::args_os().skip(1);
-    let (mut path, mut road) = (None, None);
+    let (mut path, mut road, mut patches) = (None, None, Vec::new());
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--patch") => {
+                let Some(file) = args.next().map(std::path::PathBuf::from) else {
+                    eprintln!("--patch needs a file\n\n{USAGE}");
+                    std::process::exit(2);
+                };
+                let text = std::fs::read_to_string(&file).map_err(|e| e.to_string());
+                patches.push((file.display().to_string(), text));
+            }
             Some("--map") if path.is_none() => path = args.next().map(std::path::PathBuf::from),
             Some("--road") if road.is_none() => {
                 road = args.next().map(|a| a.to_string_lossy().into_owned());
@@ -861,9 +1102,15 @@ fn main() -> eframe::Result {
             ),
             None => Loaded::Demo(None),
         };
-        let state = State::from_loaded(loaded);
-        if let State::Failed(message) = &state {
-            eprintln!("{message}");
+        let mut state = State::from_loaded(loaded);
+        match &mut state {
+            State::Failed(message) => eprintln!("{message}"),
+            State::Ready(v) => {
+                if let Some(dir) = path.as_deref().and_then(std::path::Path::parent) {
+                    dir.clone_into(&mut v.patch_dir);
+                }
+            }
+            State::Loading(_) => {}
         }
         state
     };
@@ -871,7 +1118,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Rust Hour",
         eframe::NativeOptions::default(),
-        Box::new(|_cc| Ok(Box::new(App::new(state, Box::new(load), road)))),
+        Box::new(|_cc| Ok(Box::new(App::new(state, Box::new(load), road, patches)))),
     )
 }
 
@@ -901,7 +1148,9 @@ fn main() {
                 eframe::WebOptions::default(),
                 // `move`: `load` is `Copy`, so without it the closure would only
                 // borrow it, and the web runner needs `'static`.
-                Box::new(move |_cc| Ok(Box::new(App::new(state, Box::new(load), road)))),
+                Box::new(move |_cc| {
+                    Ok(Box::new(App::new(state, Box::new(load), road, Vec::new())))
+                }),
             )
             .await;
         match started {
@@ -1074,6 +1323,90 @@ mod tests {
         // Wide, they stay in one row of buttons, so fewer rows in all.
         let wide = controls_rect(1200.0);
         assert!(wide.height() < narrow.height(), "{wide:?} vs {narrow:?}");
+    }
+
+    /// A roundabout edit on the demo map's junction `node`, as the panel makes it.
+    fn roundabout(v: &Viewer, node: u32) -> rusthour_api::Edit {
+        let n = rusthour_api::NodeId(node);
+        rusthour_api::Edit::Roundabout {
+            id: v.edits.next_id("roundabout"),
+            junction: v.edits.refs.node_ref(n).unwrap().clone(),
+            arms: v.edits.arms(v.traffic.network(), n).unwrap(),
+            radius_m: Some(13.0),
+            lanes: Some(1),
+        }
+    }
+
+    #[test]
+    fn an_edit_restarts_on_the_edited_map_and_undo_restores_it() {
+        let mut v = Viewer::new(demo::map(), None).expect("valid");
+        let base = v.traffic.network().clone();
+        let road = rusthour_api::RoadId(3);
+        v.inspect.select(Some(inspect::Selection::Road(road)));
+        let epoch = v.traffic.epoch;
+        v.push_edit(roundabout(&v, 7));
+        assert!(v.edits.errors.is_empty(), "{:?}", v.edits.errors);
+        assert_eq!(v.traffic.epoch, epoch + 1);
+        assert!(v.traffic.network().roads.iter().any(|r| r.roundabout));
+        assert!(!v.world.edited.0.is_empty());
+        // The selected road stays selected, found again by its key.
+        v.inspect.update(&v.traffic, 0.0);
+        assert_eq!(v.inspect.selected, Some(inspect::Selection::Road(road)));
+        v.on_list(edit_ui::ListAction::Undo);
+        assert!(v.edits.list.is_empty());
+        assert_eq!(v.traffic.network(), &base);
+        assert_eq!(v.world.edited, (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_patch_that_doesnt_match_doesnt_run_until_its_failing_edits_are_dropped() {
+        let mut v = Viewer::new(demo::map(), None).expect("valid");
+        let base = v.traffic.network().clone();
+        let text = "[map]\narea = \"demo\"\nsource_date = \"unknown\"\n\n\
+                    [[edit]]\nkind = \"speed_limit\"\nid = \"slow\"\n\
+                    road = { way = -1, from_node = -1, to_node = -2 }\nkmh = 30\n\n\
+                    [[edit]]\nkind = \"close\"\nid = \"gone\"\n\
+                    road = { way = 42, from_node = 1, to_node = 2 }\n";
+        v.load_patches(&[("old.toml".into(), Ok(text.into()))]);
+        assert!(v.inspect.editing, "the list shows");
+        assert_eq!(v.edits.list.len(), 2);
+        assert_eq!(v.edits.failing(), [1]);
+        assert_eq!(v.traffic.network(), &base, "nothing runs");
+        v.on_list(edit_ui::ListAction::DropFailing);
+        let ids: Vec<&str> = v.edits.list.iter().map(|e| e.id().as_str()).collect();
+        assert_eq!(ids, ["slow"]);
+        assert!(v.edits.errors.is_empty());
+        assert_ne!(v.traffic.network(), &base, "the rest runs");
+        // An unreadable file loads nothing and says so.
+        v.load_patches(&[("bad.toml".into(), Ok("[[edit]]\nkind = 3".into()))]);
+        assert_eq!(v.edits.list.len(), 1);
+        assert!(v.note.as_deref().unwrap_or("").contains("bad.toml"));
+    }
+
+    #[test]
+    fn the_edit_list_fits_a_narrow_screen() {
+        let mut v = Viewer::new(demo::map(), None).expect("valid");
+        v.push_edit(roundabout(&v, 7));
+        v.inspect.editing = true;
+        let (mut help, mut debug) = (false, Debug::default());
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(420.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                show_ready(ui, &mut v, &mut help, &mut debug);
+            });
+            out.textures_delta.clear();
+        }
+        let list = ctx
+            .memory(|m| m.area_rect(egui::Id::unique("edit_list")))
+            .expect("shown");
+        assert!(list.right() <= 420.0, "{list:?}");
     }
 
     #[test]

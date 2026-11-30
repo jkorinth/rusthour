@@ -112,21 +112,29 @@ impl Traffic {
     /// speed and whether it is paused. Does nothing while the mix is
     /// invalid, so a run never uses a mix the panel doesn't show.
     pub fn reset(&mut self) {
-        let (Ok(drivers), Ok(fleet)) = (self.drivers.weights(), self.fleet.weights()) else {
-            return;
-        };
-        self.config.profile_mix = drivers;
-        self.config.class_mix = fleet;
+        if self.mix_valid() {
+            let network = self.sim.network().clone();
+            self.restart_on(network)
+                .expect("validated when the map was loaded");
+        }
+    }
+
+    /// Restarts as [`Self::reset`] does, on `network` (the map with other
+    /// edits); keeps the running mix while the edited one is invalid.
+    pub fn restart_on(&mut self, network: Network) -> Result<(), NetworkError> {
+        if let (Ok(drivers), Ok(fleet)) = (self.drivers.weights(), self.fleet.weights()) {
+            self.config.profile_mix = drivers;
+            self.config.class_mix = fleet;
+        }
         let in_range =
             |t: &DriverTuning| TUNING_FIELDS.iter().all(|f| f.range.contains(&(f.get)(t)));
         if self.tuning.iter().all(in_range) {
             self.config.tuning = self.tuning;
         }
-        let network = self.sim.network().clone();
-        self.sim = InProcess::with_network(self.config, SEED, network)
-            .expect("validated when the map was loaded");
+        self.sim = InProcess::with_network(self.config, SEED, network)?;
         self.epoch = self.epoch.wrapping_add(1);
         self.refresh();
+        Ok(())
     }
 
     /// Takes the snapshots the frame draws.
