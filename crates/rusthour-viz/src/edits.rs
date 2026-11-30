@@ -17,8 +17,9 @@ pub struct Edits {
     pub list: Vec<Edit>,
     /// Why `list` doesn't run; empty when it does.
     pub errors: Vec<PatchError>,
-    /// What the running edits did that the user may not expect.
-    pub warnings: Vec<String>,
+    /// What the running edits did that the user may not expect, as text
+    /// parts; secondary parts are OSM keys beside the street names.
+    pub warnings: Vec<Vec<(String, bool)>>,
     /// Keys of the running network.
     pub refs: Refs,
     /// Roads and junctions the running edits touch, for the map.
@@ -57,10 +58,12 @@ impl Edits {
         apply(&self.base, &self.map, patches)
     }
 
-    /// The list now runs, on the network keyed by `refs`.
-    pub fn ran(&mut self, refs: Refs, warnings: &[PatchWarning]) {
+    /// The list now runs, on `network` keyed by `refs`.
+    pub fn ran(&mut self, network: &Network, refs: Refs, warnings: &[PatchWarning]) {
         self.errors.clear();
-        self.warnings = warnings.iter().map(ToString::to_string).collect();
+        self.warnings = (warnings.iter())
+            .map(|w| named(w, network, &refs))
+            .collect();
         self.refs = refs;
         self.marked = marked(&self.list, &self.refs);
     }
@@ -133,6 +136,46 @@ impl Edits {
         }
         Ok(arms)
     }
+}
+
+/// `w`'s text with each road it names by key as "street (key)", the key
+/// secondary; roads without a name keep their key alone.
+fn named(w: &PatchWarning, network: &Network, refs: &Refs) -> Vec<(String, bool)> {
+    let keys: Vec<&RoadRef> = match w {
+        PatchWarning::Overrides { key, .. }
+        | PatchWarning::TurnLanesDropped { key, .. }
+        | PatchWarning::TurnLanesReset { key, .. } => key.iter().collect(),
+        PatchWarning::CutOff { roads, .. } => roads.iter().collect(),
+        _ => Vec::new(),
+    };
+    let mut keys: Vec<(String, &str)> = (keys.into_iter())
+        .filter_map(|k| {
+            let r = refs.road(k).ok()?;
+            Some((k.to_string(), network.roads[r.0 as usize].name.as_deref()?))
+        })
+        .collect();
+    // Longest first: a key can be the start of another ("… to 12", "… to 123").
+    keys.sort_by_key(|(k, _)| std::cmp::Reverse(k.len()));
+    let mut parts = vec![(w.to_string(), false)];
+    for (key, name) in keys {
+        parts = (parts.into_iter())
+            .flat_map(|(text, secondary)| {
+                if secondary {
+                    return vec![(text, true)];
+                }
+                let text = text.replace(&format!("road {key}"), &key);
+                let mut pieces = text.split(key.as_str());
+                let mut out = vec![(pieces.next().unwrap_or_default().to_owned(), false)];
+                for rest in pieces {
+                    out.push((format!("{name} ("), false));
+                    out.push((key.clone(), true));
+                    out.push((format!("){rest}"), false));
+                }
+                out
+            })
+            .collect();
+    }
+    parts
 }
 
 /// The roads and junctions `list` targets on the network `refs` keys, in
@@ -311,7 +354,7 @@ mod tests {
     /// Applies the list; panics if it fails.
     fn run(e: &mut Edits) -> Network {
         let (net, refs, warnings) = e.apply(&[e.patch()]).expect("applies");
-        e.ran(refs, &warnings);
+        e.ran(&net, refs, &warnings);
         net
     }
 
@@ -406,6 +449,27 @@ mod tests {
         assert_eq!(roads[0], RoadId(3));
         assert!(net.roads[ring[0] as usize].roundabout);
         assert_eq!(nodes, &[NodeId(6)]);
+    }
+
+    #[test]
+    fn warnings_name_roads_by_street_with_the_key_beside_it() {
+        let mut net = crate::demo::map().network;
+        net.roads[3].name = Some("Hauptstraße".into());
+        let map = MapRef {
+            area: "demo".into(),
+            source_date: "unknown".into(),
+        };
+        let mut e = Edits::new(net, map);
+        e.list.push(speed(&e, 3, 30.0));
+        e.list.push(speed(&e, 3, 40.0));
+        run(&mut e);
+        let [warning] = &e.warnings[..] else {
+            panic!("{:?}", e.warnings)
+        };
+        let key = e.refs.road_ref(RoadId(3)).unwrap().to_string();
+        let text: String = warning.iter().map(|(t, _)| t.as_str()).collect();
+        assert!(text.contains("speed limit of Hauptstraße"), "{text}");
+        assert!(warning.contains(&(key, true)), "{warning:?}");
     }
 
     #[test]

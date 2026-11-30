@@ -233,9 +233,11 @@ pub fn list_window(
             if edits.list.is_empty() {
                 ui.weak("Tap a junction or road, then choose an edit in its panel.");
             }
-            // Errors and warnings can be long: the buttons stay in view.
+            // Errors and warnings can be long: the buttons stay in view, and
+            // on a narrow screen above the selection's bottom sheet.
+            let room = 0.6 * ctx.content_rect().height() - below - 60.0;
             egui::ScrollArea::vertical()
-                .max_height(200.0)
+                .max_height(room.max(120.0))
                 .show(ui, |ui| {
                     for (i, edit) in edits.list.iter().enumerate() {
                         ui.horizontal(|ui| {
@@ -272,7 +274,7 @@ pub fn list_window(
                             .id_salt("edit_warnings")
                             .show(ui, |ui| {
                                 for w in &edits.warnings {
-                                    ui.colored_label(ui.visuals().warn_fg_color, w);
+                                    ui.add(egui::Label::new(warning_job(ui, w)).wrap());
                                 }
                             });
                     }
@@ -312,4 +314,19 @@ pub fn list_window(
         })
         .map_or(below, |r| r.response.rect.bottom());
     (action, bottom)
+}
+
+/// A warning's text in the warning colour, its OSM keys in the weak one.
+fn warning_job(ui: &egui::Ui, parts: &[(String, bool)]) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    for (text, secondary) in parts {
+        let color = if *secondary {
+            ui.visuals().weak_text_color()
+        } else {
+            ui.visuals().warn_fg_color
+        };
+        job.append(text, 0.0, egui::TextFormat::simple(font.clone(), color));
+    }
+    job
 }
