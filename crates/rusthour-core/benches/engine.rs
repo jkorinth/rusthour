@@ -19,8 +19,11 @@ fn step(c: &mut Criterion) {
     ] {
         let mut g = c.benchmark_group(name);
         for vehicles in [500, 2_000, 5_000] {
+            // The step target (ADR-0004 addendum M5.10) is the model's;
+            // metrics add about 0.7% (ADR-0010).
             let config = Config {
                 target_vehicles: vehicles,
+                metrics: false,
                 ..Config::default()
             };
             let mut e = Engine::with_network(config, 1, net.clone());

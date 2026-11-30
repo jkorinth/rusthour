@@ -17,6 +17,7 @@ use crate::demand::{DemandContext, RandomOd, Trip};
 use crate::network::lanes::Lanes;
 use crate::network::{Network, movement};
 use crate::routing::Router;
+use crate::stats::Stats;
 use crate::vehicle::class::Class;
 use crate::vehicle::idm::{self, IdmParams, Leader};
 use crate::vehicle::{NewVehicle, VehicleId, Vehicles};
@@ -109,6 +110,9 @@ pub struct Config {
     /// Each profile's parameters, in [`Profile::ALL`] order (ADR-0006, M4.4
     /// addendum). Not hashed: the drivers' parameters are.
     pub tuning: [Tuning; 4],
+    /// Collect metrics ([`Engine::stats`], ADR-0010); off saves their
+    /// small cost per step. Not hashed, and changes no result.
+    pub metrics: bool,
 }
 
 impl Default for Config {
@@ -120,6 +124,7 @@ impl Default for Config {
             profile_mix: crate::behavior::profile::DEFAULT_MIX,
             class_mix: crate::vehicle::class::DEFAULT_MIX,
             tuning: Profile::ALL.map(Profile::tuning),
+            metrics: true,
         }
     }
 }
@@ -209,6 +214,8 @@ pub struct Engine {
     /// Phase 2b scratch, reused every step: `(LaneId, index in it, slot,
     /// target lane)`.
     lane_change_candidates: Vec<(usize, usize, usize, u8)>,
+    /// Metrics; written by the phases, never read by them, not hashed.
+    stats: Stats,
 }
 
 impl Engine {
@@ -300,6 +307,7 @@ impl Engine {
             lane_changes: 0,
             fallback_replans: 0,
             lane_change_candidates: Vec::new(),
+            stats: Stats::new(&network, config.dt_ms, config.metrics),
             network,
         }
     }
@@ -316,6 +324,7 @@ impl Engine {
             self.integrate();
             self.transfer();
             self.arrive();
+            self.stats.sample(&self.network, &self.vehicles);
             self.tick += 1;
         }
     }
@@ -334,7 +343,9 @@ impl Engine {
             gap: Profile::Normal.base().gap,
         };
         let new = entering(route, driver, (Profile::Normal, Class::Car), v, self.tick);
-        Some(self.vehicles.spawn(new))
+        let id = self.vehicles.spawn(new);
+        self.stats.spawn(id.slot, route[0], self.tick);
+        Some(id)
     }
 
     /// Inserts a car with a driver of `profile`, tuned as the run's config
@@ -349,7 +360,9 @@ impl Engine {
         let rng = &mut self.rngs[Stream::Behavior as usize - 1];
         let driver = Class::Car.apply(profile.driver_with(&tuning, rng));
         let new = entering(route, driver, (profile, Class::Car), v, self.tick);
-        Some(self.vehicles.spawn(new))
+        let id = self.vehicles.spawn(new);
+        self.stats.spawn(id.slot, route[0], self.tick);
+        Some(id)
     }
 
     /// Trips generated but not yet on the network.
@@ -453,7 +466,8 @@ impl Engine {
                     v,
                     self.tick,
                 );
-                self.vehicles.spawn(new);
+                let id = self.vehicles.spawn(new);
+                self.stats.spawn(id.slot, road, self.tick);
             }
         }
     }
@@ -802,7 +816,10 @@ impl Engine {
                 self.router.passed(old_road, to, vs.held_ticks[s]);
                 vs.held_ticks[s] = 0;
                 vs.wrong_lane_ticks[s] = 0;
-                let road = vs.route[s][e.route_pos as usize];
+                let route = &vs.route[s];
+                let passed = &route[vs.route_pos[s] as usize..e.route_pos as usize];
+                let road = route[e.route_pos as usize];
+                (self.stats).transfer(net, e.slot, &vs.params[s], passed, road, self.tick);
                 vs.transfer(vs.id(s), road, e.to_lane, e.pos_m);
                 vs.route_pos[s] = e.route_pos;
             } else {
@@ -846,6 +863,8 @@ impl Engine {
                     road,
                     offset_m: vs.pos_m[s].min(length_m),
                 };
+                let (end, ticks) = ((road, length_m), (vs.depart_tick[s], self.tick));
+                (self.stats).finish(&self.network, id.slot, &vs.params[s], end, ticks, true);
                 vs.despawn(id);
                 self.exits.push(id, gone);
                 self.arrived += 1;
@@ -860,6 +879,9 @@ impl Engine {
                 vs.stuck_ticks[s] = 0;
                 continue;
             }
+            if vs.stuck_ticks[s] == 0 {
+                self.stats.stop(s);
+            }
             vs.stuck_ticks[s] += 1;
             if self.stuck_limit > 0 && vs.stuck_ticks[s] >= self.stuck_limit {
                 self.stuck_by_road[vs.road(s) as usize] += 1;
@@ -868,6 +890,8 @@ impl Engine {
                     road: vs.road(s),
                     offset_m: vs.pos_m[s],
                 };
+                let (end, ticks) = ((vs.road(s), vs.pos_m[s]), (vs.depart_tick[s], self.tick));
+                (self.stats).finish(&self.network, id.slot, &vs.params[s], end, ticks, false);
                 vs.despawn(id);
                 self.exits.push(id, gone);
                 self.removed_stuck += 1;
@@ -893,6 +917,12 @@ impl Engine {
                 Some(s.lights(self.tick))
             })
             .flatten()
+    }
+
+    /// The run's metrics (ADR-0010).
+    #[must_use]
+    pub fn stats(&self) -> &Stats {
+        &self.stats
     }
 
     /// Vehicles that reached the end of their route so far.
