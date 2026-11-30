@@ -101,7 +101,7 @@ pub struct Refs {
 
 /// Index of the `i`-th item of a validated network.
 #[allow(clippy::cast_possible_truncation)]
-fn id(i: usize) -> u32 {
+pub(crate) fn id(i: usize) -> u32 {
     i as u32
 }
 
@@ -190,9 +190,30 @@ impl Refs {
         self.node_keys.get(node.0 as usize)?.as_ref()
     }
 
+    /// Adds the key of a node appended to the network.
+    pub(crate) fn add_node(&mut self, key: NodeRef) {
+        self.node_ids
+            .insert(key.clone(), NodeId(id(self.node_keys.len())));
+        self.node_keys.push(Some(key));
+    }
+
+    /// Adds the key of a road appended to the network.
+    pub(crate) fn add_road(&mut self, key: RoadRef) {
+        self.road_ids
+            .insert(key.clone(), RoadId(id(self.road_keys.len())));
+        self.road_keys.push(Some(key));
+    }
+
+    /// Follows the network dropping the nodes where `keep` is false.
+    pub(crate) fn retain_nodes(&mut self, keep: &[bool]) {
+        let mut keep = keep.iter();
+        self.node_keys.retain(|_| *keep.next().unwrap_or(&true));
+        self.node_ids = (self.node_keys.iter().enumerate())
+            .filter_map(|(i, key)| Some((key.clone()?, NodeId(id(i)))))
+            .collect();
+    }
+
     /// Marks the key of `node` as removed by edit `by`.
-    // shortcut: no M5.1 edit removes items; M5.3's roundabout edit is the first caller.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn delete_node(&mut self, node: NodeId, by: &str) {
         if let Some(key) = self
             .node_keys

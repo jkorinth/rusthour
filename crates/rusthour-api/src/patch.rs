@@ -3,10 +3,12 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+mod roundabout;
+
 use serde::{Deserialize, Serialize};
 
 use crate::refs::{EditId, NodeRef, Refs, RoadRef, Unresolved};
-use crate::{EndControl, MAX_LANES, Network, NetworkError, RoadId, Turns};
+use crate::{EndControl, MAX_LANES, Network, NetworkError, NodeId, RoadId, Turns};
 
 /// The map a patch was made on: the `.rhnet` metadata's `area` and
 /// `source_date`.
@@ -111,6 +113,27 @@ pub enum Edit {
         /// The road (one direction).
         road: RoadRef,
     },
+    /// Replaces a junction with a single-lane roundabout: one ring node per
+    /// arm on a circle around it, ring roads between them counter-clockwise,
+    /// the arms shortened to the ring and their entries giving way. The ring
+    /// nodes are keyed `{ edit = id, n }` from the arm with the lowest road
+    /// key, counter-clockwise; ring road `n` runs from ring node `n` to
+    /// `n + 1`. The junction itself is removed.
+    Roundabout {
+        /// Edit id.
+        id: EditId,
+        /// The junction.
+        junction: NodeRef,
+        /// The keys of every road into or out of the junction. If the map
+        /// has others, the edit fails rather than number the ring anew.
+        arms: Vec<RoadRef>,
+        /// Radius of the ring's centre line, 5 to 50 m; 13 m if not given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        radius_m: Option<f64>,
+        /// Ring lanes, 1 to 3; 1 if not given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lanes: Option<u8>,
+    },
 }
 
 impl Edit {
@@ -124,7 +147,8 @@ impl Edit {
             | Self::TurnLanes { id, .. }
             | Self::SpeedLimit { id, .. }
             | Self::Close { id, .. }
-            | Self::Reopen { id, .. } => id,
+            | Self::Reopen { id, .. }
+            | Self::Roundabout { id, .. } => id,
         }
     }
 }
@@ -174,6 +198,17 @@ pub enum PatchError {
     },
     /// The map itself can't be patched: two items share a key.
     Map(NetworkError),
+    /// A roundabout edit's junction has other roads than the edit recorded.
+    ArmsChanged {
+        /// The edit.
+        edit: EditId,
+        /// The junction.
+        junction: NodeRef,
+        /// Recorded roads the junction no longer has, in key order.
+        gone: Vec<RoadRef>,
+        /// Roads at the junction the edit didn't record, in key order.
+        new: Vec<RoadRef>,
+    },
 }
 
 impl fmt::Display for PatchError {
@@ -220,6 +255,29 @@ impl fmt::Display for PatchError {
             ),
             Self::Invalid { edit, reason } => write!(f, "edit `{edit}`: {reason}"),
             Self::Map(e) => write!(f, "the map can't be patched: {e}"),
+            Self::ArmsChanged {
+                edit,
+                junction,
+                gone,
+                new,
+            } => {
+                let list = |keys: &[RoadRef]| {
+                    let keys: Vec<String> = keys.iter().map(ToString::to_string).collect();
+                    if keys.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        keys.join(", ")
+                    }
+                };
+                write!(
+                    f,
+                    "edit `{edit}` converts junction {junction}, whose roads changed since the \
+                     patch was made; gone: {}; new: {}. The ring is numbered by its arms, so \
+                     check the junction and update the edit's `arms`",
+                    list(gone),
+                    list(new)
+                )
+            }
         }
     }
 }
@@ -260,6 +318,27 @@ pub enum PatchWarning {
         /// Its key, if it has one.
         key: Option<RoadRef>,
     },
+    /// A roundabout replaced the signals or stop signs at a junction with
+    /// give-way at its entries.
+    ControlDropped {
+        /// The roundabout edit.
+        edit: EditId,
+        /// The junction.
+        junction: NodeRef,
+        /// What was dropped: [`EndControl::Signals`] if any arm had signals,
+        /// else [`EndControl::Stop`].
+        control: EndControl,
+    },
+    /// A roundabout made a road with turn lanes one of its entries; its
+    /// lanes are plain lanes now.
+    TurnLanesReset {
+        /// The roundabout edit.
+        edit: EditId,
+        /// The road.
+        road: RoadId,
+        /// Its key, if it has one.
+        key: Option<RoadRef>,
+    },
     /// Closures cut roads off the part of the map trips use.
     CutOff {
         /// The closing edits.
@@ -294,6 +373,28 @@ impl fmt::Display for PatchWarning {
                 f,
                 "edit `{edit}` changes the lane count of {}, so its turn lanes are dropped (add \
                  a turn_lanes edit to set new ones)",
+                Named(*road, key.as_ref())
+            ),
+            Self::ControlDropped {
+                edit,
+                junction,
+                control,
+            } => {
+                let what = if *control == EndControl::Signals {
+                    "signals"
+                } else {
+                    "stop signs"
+                };
+                write!(
+                    f,
+                    "edit `{edit}` replaces the {what} at junction {junction} with a roundabout \
+                     whose entries give way"
+                )
+            }
+            Self::TurnLanesReset { edit, road, key } => write!(
+                f,
+                "edit `{edit}` makes {} an entry of a roundabout, so its turn lanes are now \
+                 plain lanes",
                 Named(*road, key.as_ref())
             ),
             Self::CutOff {
@@ -358,6 +459,8 @@ struct Work<'a> {
     net: Network,
     refs: Refs,
     closed: Vec<Option<&'a EditId>>,
+    /// Nodes edits removed, dropped from `net` once all edits are applied.
+    removed: Vec<NodeId>,
     set_by: HashMap<(Attribute, RoadId), &'a EditId>,
     warnings: Vec<PatchWarning>,
     errors: Vec<PatchError>,
@@ -371,6 +474,19 @@ impl<'a> Work<'a> {
                 self.errors.push(PatchError::Unresolved {
                     edit: edit.clone(),
                     target: Target::Road(key.clone()),
+                    why,
+                });
+            })
+            .ok()
+    }
+
+    fn node(&mut self, edit: &EditId, key: &NodeRef) -> Option<NodeId> {
+        self.refs
+            .node(key)
+            .map_err(|why| {
+                self.errors.push(PatchError::Unresolved {
+                    edit: edit.clone(),
+                    target: Target::Node(key.clone()),
                     why,
                 });
             })
@@ -404,15 +520,8 @@ impl<'a> Work<'a> {
             Edit::JunctionControl {
                 junction, control, ..
             } => {
-                let node = match self.refs.node(junction) {
-                    Ok(node) => node,
-                    Err(why) => {
-                        return self.errors.push(PatchError::Unresolved {
-                            edit: id.clone(),
-                            target: Target::Node(junction.clone()),
-                            why,
-                        });
-                    }
+                let Some(node) = self.node(id, junction) else {
+                    return;
                 };
                 let arms: Vec<RoadId> = (0u32..)
                     .zip(&self.net.roads)
@@ -492,7 +601,38 @@ impl<'a> Work<'a> {
                     self.closed[road.0 as usize] = matches!(edit, Edit::Close { .. }).then_some(id);
                 }
             }
+            Edit::Roundabout {
+                junction,
+                arms,
+                radius_m,
+                lanes,
+                ..
+            } => self.roundabout(id, junction, arms, *radius_m, *lanes),
         }
+    }
+
+    /// Drops the nodes edits removed from the network, renumbering the rest.
+    fn drop_removed_nodes(&mut self) {
+        if self.removed.is_empty() {
+            return;
+        }
+        let mut keep = vec![true; self.net.nodes.len()];
+        for n in &self.removed {
+            keep[n.0 as usize] = false;
+        }
+        let mut new_id = Vec::with_capacity(keep.len());
+        let mut next = 0;
+        for &k in &keep {
+            new_id.push(NodeId(next));
+            next += u32::from(k);
+        }
+        let mut k = keep.iter();
+        self.net.nodes.retain(|_| *k.next().unwrap_or(&true));
+        for r in &mut self.net.roads {
+            r.from_node = new_id[r.from_node.0 as usize];
+            r.to_node = new_id[r.to_node.0 as usize];
+        }
+        self.refs.retain_nodes(&keep);
     }
 
     /// Takes closed roads out of traffic: no movements into or out of them,
@@ -565,6 +705,7 @@ pub fn apply(
         net: base.clone(),
         refs: Refs::new(base),
         closed: vec![None; base.roads.len()],
+        removed: Vec::new(),
         set_by: HashMap::new(),
         warnings: Vec::new(),
         errors: Vec::new(),
@@ -595,5 +736,6 @@ pub fn apply(
         return Err(work.errors);
     }
     work.close_roads(base);
+    work.drop_removed_nodes();
     Ok((work.net, work.refs, work.warnings))
 }
