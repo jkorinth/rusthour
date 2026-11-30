@@ -130,3 +130,133 @@ run at the same time (noise).
   every comparison and needs an addendum here.
 - Mean speed is `null` for a road no sample saw a vehicle on, even if
   vehicles crossed it between samples (short roads).
+
+## Addendum (M5.8): comparing two results
+
+`rusthour compare A B` reads two multi-seed results of `rusthour run`
+(`"format": 2`, M5.7) and compares them.
+
+### Headline values
+
+Five values are compared: throughput, stuck removals per arrival, mean
+travel time, mean delay (both for arrived trips) and vehicle-hours. Each
+side gets its mean and a 95% confidence interval (Student's t, n − 1
+degrees of freedom). The difference B − A also gets a 95% interval:
+
+- **Paired by seed** when both results ran the same seeds, which is the
+  usual case: the interval comes from the per-seed differences
+  `B(s) − A(s)`. The seed fixes the demand stream and the driver draws, so
+  part of the variation between seeds is common to A and B, and pairing
+  removes it. Pairing never biases the estimate: when the seeds' results
+  are not correlated, it only costs a degree of freedom.
+- **Welch's t test** otherwise. It does not assume the two sides have equal
+  variances or equal numbers of seeds, and its degrees of freedom come from
+  Welch–Satterthwaite.
+- A difference is **significant** when its interval excludes 0, which is a
+  two-sided test at the 5% level.
+
+There are no p-values: the interval says the same thing and also gives the
+size of the difference. The t quantiles come from a table (df 1–30, 40, 60,
+120, ∞), with `ln t` interpolated linearly in `1/df` for the fractional df
+of Welch's test. This is within 0.004 of the exact value from df 3 up, so
+it needs no dependency.
+
+**Measured pairing gain.** On the demo below (10 seeds), the per-seed
+results of A and B correlate with r = 0.19 (throughput) to 0.56
+(vehicle-hours). The paired intervals are 3% to 28% narrower than Welch's.
+The gain is modest because `RandomOd` (M2) draws origins and destinations
+by index into the list of routable roads. An edit that adds roads (a
+roundabout's ring) shifts those indices, so the same seed gives a
+different set of trips. If origins and destinations were drawn by stable
+key, the correlation would be much higher. That is a candidate for the
+M6.1 demand model, not a change to make here.
+
+### Effect size
+
+The effect size is **Hedges' g**: the difference of the means divided by
+the pooled standard deviation of the two sides, multiplied by
+`1 − 3 / (4 (nA + nB) − 9)`. Its size words follow Cohen: below 0.2
+negligible, below 0.5 small, below 0.8 medium, otherwise large.
+
+- g is not d_z, the mean difference divided by the SD of the differences.
+  g measures the change against the variation between seeds, so it means
+  the same for a paired comparison and for Welch's, and it does not grow
+  just because pairing removed noise.
+- The correction matters at the seed counts used here: 0.96 for 10 seeds
+  per side.
+
+The verdict combines the interval and the effect size, for example:
+
+> B increases mean delay by 12.0 s (95% CI 11.6 to 12.4 s), large effect:
+> worse.
+
+For the five values, "better" means more throughput and less of everything
+else. The five tests are not corrected for multiple comparisons. When
+nothing changed, there is about a 23% chance (1 − 0.95⁵) that at least one
+of them looks significant. Read a single significant value next to its
+effect size.
+
+### Roads and junctions
+
+This part needs per-run metrics on both sides (`run --metrics`).
+
+**Matching.** Roads and junctions are matched by their stable key
+(ADR-0008); items without a key are matched by their id. A road missing
+from a run's metrics had no traffic in that run and counts as 0 there.
+Items with traffic on only one side are listed separately ("only in A",
+"only in B"): these are the roads and junctions an edit created or
+removed, or that had no traffic on the other side.
+
+**Edited junctions.** Each `junction_control` or `roundabout` edit in
+either scenario echo defines a group: its target junction plus the
+junctions it created (`{ edit, n }` keys). For each run the group reports:
+
+- *vehicles entering*: passages of movements at the group's junctions
+  whose approach road was not created by the edit, so ring → ring and
+  ring → exit movements are not counted;
+- *approach delay in total*: passages × mean approach delay, summed over
+  every movement at the group's junctions. This includes the time on
+  roads the edit created, such as the ring;
+- *approach delay per vehicle*: the total divided by the vehicles entering.
+
+On the target junction before the edit and on the ring after it, these
+measure the same vehicles over the same arms, so they can be compared.
+
+**Rankings.** Roads are ranked by the size of their mean change in flow,
+and junctions by the size of their mean change in total approach delay
+(veh·h). Each line carries the interval of its difference. With hundreds
+of items, about 5% look significant by chance, so these intervals describe
+the changes; they are not tests.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Normal run. |
+| 1 | A file can't be read or is not a multi-seed result. |
+| 2 | Usage error. |
+| 3 | `--fail-if-worse <value>` was given and B is significantly worse in that value. |
+
+### Demo
+
+Setup: bensheim-5km, the crossing at node 11324171 (Berliner Ring,
+Robert-Bosch-Straße and Hagenstraße, signalled) against the M5.3 roundabout
+edit; 5,000 vehicles, 1 h, seeds 1–10, default mixes, release build.
+
+| | A (signals) | B (roundabout) | B − A (95% CI) | g |
+| --- | ---: | ---: | --- | ---: |
+| throughput (veh/h) | 5,567 | 5,529 | −38 (−152 to 76) | −0.30 |
+| stuck removals (per 1000 arrivals) | 4.2 | 3.7 | −0.5 (−1.3 to 0.4) | −0.40 |
+| mean delay (s) | 992.1 | 993.9 | +1.9 (−13.7 to 17.4) | +0.09 |
+| edited junction: vehicles entering | 986 | 1,111 | +126 (83 to 168) | |
+| edited junction: delay per vehicle (s) | 63.7 | 97.7 | +33.9 (24.5 to 43.3) | |
+
+- **Network:** there is no significant difference in any of the headline
+  values.
+- **The junction itself:** 13% more vehicles pass it, and each waits about
+  half as long again. This repeats the M5.3 sanity check, now with
+  intervals. The likely cause is the same as there: the entry capacity of
+  this engine's roundabouts (ADR-0009, now in the backlog).
+- **Roads:** Berliner Ring gains about 75 veh/h on each side of the
+  junction, and the B 47 loses about 60 veh/h. Routing no longer expects a
+  red light at the junction, so traffic moves onto it.

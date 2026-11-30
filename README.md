@@ -162,6 +162,42 @@ below two values. `map_hash` hashes the map before the edits and
 `network_hash` after them. `--out result.json` writes the JSON to a file
 instead of standard output. Seeds run in parallel with M7.1.
 
+### Comparing two results
+
+`rusthour compare base.json roundabout.json` compares two multi-seed
+results (A and B). It first checks that they ran on the same map (before
+edits), the same seeds, the same duration and the same vehicle count; if
+not, it warns.
+
+For throughput, stuck removals, mean travel time, mean delay and
+vehicle-hours it prints:
+
+- each side's mean ± half its 95% confidence interval;
+- the difference B − A with its interval: paired by seed when both ran the
+  same seeds, otherwise Welch's t test;
+- Hedges' g, a measure of effect size;
+- a verdict per value, such as "B reduces mean delay by 12.0 s (95% CI 5.0
+  to 19.0 s), large effect: better." or "No significant difference in
+  throughput".
+
+When both results were run with `--metrics`, it also compares:
+
+- each edited junction (from `junction_control` and `roundabout` edits):
+  vehicles entering it and their approach delay, including the junctions
+  the edit created, such as a roundabout's ring;
+- the ten roads with the largest change in flow;
+- the ten junctions with the largest change in approach delay.
+
+Roads and junctions are matched by their OSM key, and named from the map
+if it can still be read. Those with traffic on only one side are listed
+separately, such as a roundabout's ring or the junction it replaced.
+
+`--json` prints the same as JSON. `--fail-if-worse mean_delay_s` (or any of
+`throughput_per_h`, `removed_per_arrival`, `mean_travel_time_s`,
+`vehicle_hours`; repeatable) exits with 3 if B is significantly worse in
+that value, for use in scripts. ADR-0010 (addendum M5.8) explains the
+statistics.
+
 ## Viewer
 
 Natively, `cargo run -p rusthour-viz --release -- --map <file.rhnet>` opens a
