@@ -214,7 +214,9 @@ fn run(args: RunArgs) {
     }
     .apply(&mut scenario);
     scenario.duration = duration.unwrap_or(scenario.duration);
-    if let Some(steps) = steps {
+    // `--steps 0` is allowed, unlike `duration = "0s"`: it checks the
+    // scenario and patches and prints the hashes without running.
+    if let Some(steps) = steps.filter(|&s| s > 0) {
         let ms = steps.saturating_mul(u64::from(scenario.dt_ms));
         scenario.duration = rusthour_api::format_duration(ms);
     }
@@ -224,6 +226,9 @@ fn run(args: RunArgs) {
         }
         std::process::exit(2);
     });
+    if steps == Some(0) {
+        scenario.duration = rusthour_api::format_duration(0);
+    }
     // `--steps` stays exact even where the duration saturated.
     let steps = steps.unwrap_or(run.steps);
     // Opened first, so a bad path fails before the runs, not after.
@@ -271,13 +276,17 @@ fn run(args: RunArgs) {
     if let Some(cut_off) = map.cut_off {
         result["cut_off"] = cut_off;
     }
-    emit(&result, out);
+    emit(&result, out, metrics || scenario.metrics);
 }
 
-/// Prints `result`, or writes it to `out`.
-fn emit(result: &serde_json::Value, out: Option<(PathBuf, std::fs::File)>) {
-    let json = serde_json::to_string_pretty(result)
-        .unwrap_or_else(|err| fail(&format!("could not serialize the result: {err}")));
+/// Prints `result`, or writes it to `out`; on one line if `compact`.
+fn emit(result: &serde_json::Value, out: Option<(PathBuf, std::fs::File)>, compact: bool) {
+    let json = if compact {
+        serde_json::to_string(result)
+    } else {
+        serde_json::to_string_pretty(result)
+    }
+    .unwrap_or_else(|err| fail(&format!("could not serialize the result: {err}")));
     match out {
         Some((path, mut file)) => {
             use std::io::Write as _;
@@ -423,7 +432,7 @@ fn read_scenario(path: &Path) -> Scenario {
     let text = std::fs::read_to_string(path)
         .unwrap_or_else(|e| fail(&format!("cannot read {}: {e}", path.display())));
     let mut scenario: Scenario = toml::from_str(&text)
-        .unwrap_or_else(|e| fail(&format!("{} is not a usable scenario: {e}", path.display())));
+        .unwrap_or_else(|e| invalid(&format!("{} is not a usable scenario: {e}", path.display())));
     scenario.resolve_paths(path.parent().unwrap_or(Path::new("")));
     scenario
 }
@@ -431,18 +440,27 @@ fn read_scenario(path: &Path) -> Scenario {
 /// Warns if the map is not the one the scenario expects; fills in what it
 /// left out, for the echo.
 fn check_map(expected: &mut ScenarioMap, loaded: &Metadata) {
-    let area = expected.area.get_or_insert_with(|| loaded.area.clone());
-    let date = expected
-        .source_date
-        .get_or_insert_with(|| loaded.source_date.clone());
-    if *area != loaded.area || *date != loaded.source_date {
+    let (area, date) = (&expected.area, &expected.source_date);
+    if area.as_ref().is_some_and(|a| *a != loaded.area)
+        || date.as_ref().is_some_and(|d| *d != loaded.source_date)
+    {
+        // Only what the scenario set.
+        let wanted: Vec<String> = [area.clone(), date.as_ref().map(|d| format!("of {d}"))]
+            .into_iter()
+            .flatten()
+            .collect();
         eprintln!(
-            "warning: the scenario expects map {area} of {date}, but {} is {} of {}",
+            "warning: the scenario expects map {}, but {} is {} of {}",
+            wanted.join(" "),
             expected.path.display(),
             loaded.area,
             loaded.source_date
         );
     }
+    expected.area.get_or_insert_with(|| loaded.area.clone());
+    expected
+        .source_date
+        .get_or_insert_with(|| loaded.source_date.clone());
 }
 
 /// FNV-1a, stable across builds, unlike `std`'s hasher.
@@ -490,7 +508,7 @@ fn read_patch(path: &Path) -> Patch {
     } else {
         toml::from_str(&text).map_err(|e| e.to_string())
     };
-    parsed.unwrap_or_else(|e| fail(&format!("{} is not a usable patch: {e}", path.display())))
+    parsed.unwrap_or_else(|e| invalid(&format!("{} is not a usable patch: {e}", path.display())))
 }
 
 /// `network` with `patches` applied, its keys, and what closures cut off.
@@ -528,7 +546,14 @@ fn patched(
     }
 }
 
+/// A file can't be read or written, or a result is unusable: exit 1.
 fn fail(msg: &str) -> ! {
     eprintln!("error: {msg}");
     std::process::exit(1);
+}
+
+/// A scenario or patch says something wrong: exit 2, as for options.
+fn invalid(msg: &str) -> ! {
+    eprintln!("error: {msg}");
+    std::process::exit(2);
 }

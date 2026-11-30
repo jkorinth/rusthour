@@ -242,7 +242,10 @@ fn patches_apply_with_warnings_and_unresolved_targets_exit_2() {
     );
     // compare reads it from the result (M5 trial, finding 3).
     let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(result["cut_off"]["edits"], serde_json::json!(["close-ring"]));
+    assert_eq!(
+        result["cut_off"]["edits"],
+        serde_json::json!(["close-ring"])
+    );
     assert!(result["cut_off"]["roads"].as_u64() > Some(0), "{result}");
 
     let gone = patch(
@@ -311,8 +314,9 @@ fn a_scenario_file_runs_like_its_flags_and_flags_override_it() {
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
+    // Only what the scenario set: an area, no date (M5 trial, finding 16).
     assert!(
-        err.contains("warning: the scenario expects map elsewhere"),
+        err.contains("warning: the scenario expects map elsewhere, but"),
         "{err}"
     );
     let a: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -399,7 +403,7 @@ fn bad_scenario_files_say_what_is_wrong() {
         )
     };
     let (code, err) = try_run("format = 1\nvehicle_count = 10\n");
-    assert_eq!(code, Some(1));
+    assert_eq!(code, Some(2), "{err}");
     assert!(
         err.contains("bad.toml is not a usable scenario") && err.contains("vehicle_count"),
         "{err}"
@@ -540,5 +544,41 @@ fn every_seed_runs_and_each_run_equals_that_seed_alone() {
     let err = String::from_utf8_lossy(&bad.stderr);
     assert_eq!(bad.status.code(), Some(1), "{err}");
     assert!(err.contains("cannot write /nonexistent/out.json") && !err.contains("seed 1 done"));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn steps_0_checks_without_running() {
+    let dir = std::env::temp_dir().join(format!("rusthour-cli-zero-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let map = ring_map(&dir);
+    let map = map.to_str().unwrap();
+    // `--steps 0` stays allowed: it checks the patches and prints the hashes.
+    let zero = run(&["--map", map, "--steps", "0"]);
+    assert_eq!(
+        (zero["tick"].as_u64(), zero["scenario"]["duration"].as_str()),
+        (Some(0), Some("0s"))
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn metrics_output_is_compact() {
+    let dir = std::env::temp_dir().join(format!("rusthour-cli-compact-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let map = ring_map(&dir);
+    let lines = |metrics: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_rusthour"))
+            .args(["run", "--map", map.to_str().unwrap(), "--vehicles", "4"])
+            .args(["--steps", "100"])
+            .args(metrics)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).lines().count()
+    };
+    // One line: pretty-printing doubled the size (M5 trial, finding 20).
+    assert_eq!(lines(&["--metrics"]), 1);
+    assert!(lines(&[]) > 1);
     std::fs::remove_dir_all(dir).ok();
 }
