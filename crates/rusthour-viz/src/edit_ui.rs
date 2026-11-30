@@ -282,8 +282,8 @@ pub fn list_window(
             ui.horizontal_wrapped(|ui| {
                 let any = !edits.list.is_empty();
                 if ui
-                    .add_enabled(any, egui::Button::new("Undo"))
-                    .on_hover_text("Remove the last edit")
+                    .add_enabled(edits.can_undo(), egui::Button::new("Undo"))
+                    .on_hover_text("Undo the last change to the list")
                     .clicked()
                 {
                     action = Some(ListAction::Undo);
