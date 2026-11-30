@@ -316,6 +316,9 @@ fn a_scenario_file_runs_like_its_flags_and_flags_override_it() {
     let echo = &a["scenario"];
     assert_eq!(echo["map"]["path"], map.to_str().unwrap());
     assert_eq!(echo["seeds"], serde_json::json!([7]));
+    // The patch files' edits are inline, so the echo runs as it is.
+    assert!(echo.get("patches").is_none(), "{echo}");
+    assert_eq!(echo["edit"][0]["id"], "slow");
     assert!(a["network_hash"].as_str().unwrap().len() == 16, "{a}");
 
     let slow = maps.join("slow.toml");
@@ -431,5 +434,90 @@ fn metrics_list_trips_roads_and_movements_by_key() {
     .unwrap();
     let from_file = run(&["--scenario", scenario.to_str().unwrap(), "--seed", "42"]);
     assert_eq!(from_file["metrics"], out["metrics"]);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// The fields a multi-seed result holds once, not per run.
+const SHARED: [&str; 5] = ["scenario", "network_hash", "map_hash", "drivers", "fleet"];
+
+#[test]
+fn every_seed_runs_and_each_run_equals_that_seed_alone() {
+    let dir = std::env::temp_dir().join(format!("rusthour-cli-seeds-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ring_map(&dir);
+    let scenario = dir.join("s.toml");
+    std::fs::write(
+        &scenario,
+        "format = 1\nvehicles = 4\nduration = \"200s\"\nseeds = { from = 1, to = 3 }\n\
+         [map]\npath = \"ring.rhnet\"\n",
+    )
+    .unwrap();
+    let s = scenario.to_str().unwrap();
+    let out_file = dir.join("out.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_rusthour"))
+        .args(["run", "--scenario", s, "--metrics", "--out"])
+        .arg(&out_file)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(out.stdout.is_empty(), "--out writes the file only");
+    assert_eq!(
+        err.lines().filter(|l| l.starts_with("seed ")).count(),
+        3,
+        "{err}"
+    );
+    let all: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&out_file).unwrap()).unwrap();
+    assert_eq!(all["format"], 2);
+    assert_eq!(all["scenario"]["seeds"], serde_json::json!([1, 2, 3]));
+    let runs = all["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 3);
+    for (seed, multi) in (1..=3).zip(runs) {
+        let mut alone = run(&["--scenario", s, "--metrics", "--seed", &seed.to_string()]);
+        alone["scenario"]["seeds"] = all["scenario"]["seeds"].clone();
+        for field in SHARED {
+            assert_eq!(alone[field], all[field], "{field}");
+            alone.as_object_mut().unwrap().remove(field);
+        }
+        assert_eq!(&alone, multi, "seed {seed}");
+        assert!(multi["metrics"]["roads"].is_array());
+    }
+    // The summary holds the per-seed values' statistics.
+    let delays: Vec<f64> = runs
+        .iter()
+        .map(|r| r["mean_delay_s"].as_f64().unwrap())
+        .collect();
+    let d = &all["summary"]["mean_delay_s"];
+    assert_eq!(d["n"], 3);
+    let mean = delays.iter().sum::<f64>() / 3.0;
+    assert!((d["mean"].as_f64().unwrap() - mean).abs() < 1e-9, "{d}");
+    let [lo, hi] = [0, 1].map(|i| d["ci95"][i].as_f64().unwrap());
+    assert!(lo <= mean && mean <= hi, "{d}");
+    for key in [
+        "throughput_per_h",
+        "removed_per_arrival",
+        "mean_travel_time_s",
+        "vehicle_hours",
+    ] {
+        assert!(all["summary"][key]["n"].is_u64(), "{key}");
+    }
+
+    // `--seeds` lists them on the command line; without --metrics only
+    // the headline values are kept per seed.
+    let flags = run(&["--scenario", s, "--seeds", "1..3"]);
+    assert_eq!(flags["summary"], all["summary"]);
+    assert!(flags["runs"][0].get("metrics").is_none());
+    let listed = run(&["--scenario", s, "--seeds", "3,1"]);
+    assert_eq!(listed["runs"][1]["state_hash"], runs[0]["state_hash"]);
+
+    // A bad --out path fails before any run.
+    let bad = Command::new(env!("CARGO_BIN_EXE_rusthour"))
+        .args(["run", "--scenario", s, "--out", "/nonexistent/out.json"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&bad.stderr);
+    assert_eq!(bad.status.code(), Some(1), "{err}");
+    assert!(err.contains("cannot write /nonexistent/out.json") && !err.contains("seed 1 done"));
     std::fs::remove_dir_all(dir).ok();
 }
