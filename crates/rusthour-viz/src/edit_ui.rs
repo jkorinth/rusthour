@@ -298,8 +298,13 @@ pub fn list_window(
                     action = Some(ListAction::DropFailing);
                 }
                 if ui
-                    .add_enabled(any, egui::Button::new(SAVE.0))
+                    .add_enabled(any && edits.errors.is_empty(), egui::Button::new(SAVE.0))
                     .on_hover_text(SAVE.1)
+                    .on_disabled_hover_text(if any {
+                        "Fix or drop the failing edits first: they may come from another map"
+                    } else {
+                        "No edits to save yet"
+                    })
                     .clicked()
                 {
                     action = Some(ListAction::Save);

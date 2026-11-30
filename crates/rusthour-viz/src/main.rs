@@ -184,6 +184,8 @@ impl Viewer {
     /// list as loaded) or as one patch; if it fails, keeps running and lists
     /// the errors.
     fn rerun(&mut self, patches: Option<&[rusthour_api::Patch]>) {
+        // The list changed since a save.
+        self.saved = None;
         let patches = patches.map_or_else(|| vec![self.edits.patch()], <[_]>::to_vec);
         let (network, refs, warnings) = match self.edits.apply(&patches) {
             Ok(applied) => applied,
@@ -328,8 +330,19 @@ impl Viewer {
         let path = self
             .patch_dir
             .join(edits::file_name(&self.stats.0, unix_now()));
-        self.saved = Some(match std::fs::write(&path, self.edits.to_toml()) {
-            Ok(()) => format!("Saved to {}", path.display()),
+        let text = match self.edits.to_toml(self.traffic.network()) {
+            Ok(text) => text,
+            Err(why) => {
+                self.saved = Some(why);
+                return;
+            }
+        };
+        self.saved = Some(match std::fs::write(&path, text) {
+            // In full, so the file can be found.
+            Ok(()) => format!(
+                "Saved to {}",
+                std::fs::canonicalize(&path).unwrap_or(path).display()
+            ),
             Err(e) => format!("Could not save {}: {e}", path.display()),
         });
     }
@@ -338,7 +351,14 @@ impl Viewer {
     #[cfg(target_arch = "wasm32")]
     fn save(&mut self) {
         let name = edits::file_name(&self.stats.0, unix_now());
-        self.saved = Some(match web::download(&name, &self.edits.to_toml()) {
+        let text = match self.edits.to_toml(self.traffic.network()) {
+            Ok(text) => text,
+            Err(why) => {
+                self.saved = Some(why);
+                return;
+            }
+        };
+        self.saved = Some(match web::download(&name, &text) {
             Ok(()) => format!("Downloaded {name}"),
             Err(e) => format!("Could not download {name}: {e}"),
         });
@@ -1344,7 +1364,9 @@ mod tests {
         let road = rusthour_api::RoadId(3);
         v.inspect.select(Some(inspect::Selection::Road(road)));
         let epoch = v.traffic.epoch;
+        v.saved = Some("Saved to …".into());
         v.push_edit(roundabout(&v, 7));
+        assert_eq!(v.saved, None, "a save before the edit doesn't hold it");
         assert!(v.edits.errors.is_empty(), "{:?}", v.edits.errors);
         assert_eq!(v.traffic.epoch, epoch + 1);
         assert!(v.traffic.network().roads.iter().any(|r| r.roundabout));
