@@ -328,14 +328,22 @@ fn fixed_quantities_get_no_effect_size_and_vehicle_hours_no_verdict() {
     let (a, b) = (dir.write("a.json", &a), dir.write("b.json", &b));
     let j = compare_json(&[&a, &b]);
     let removed = &j["metrics"]["removed_per_arrival"];
-    assert!(removed["hedges_g"].is_null() && removed["effect"].is_null(), "{removed}");
+    assert!(
+        removed["hedges_g"].is_null() && removed["effect"].is_null(),
+        "{removed}"
+    );
     // A fixed fleet fixes vehicle-hours, so they are not compared.
     assert!(j["metrics"].get("vehicle_hours").is_none(), "{j}");
     let text = String::from_utf8_lossy(&compare(&[&a, &b]).stdout).into_owned();
-    assert!(!text.contains("vehicle-hours") && !text.contains("large effect"), "{text}");
+    assert!(
+        !text.contains("vehicle-hours") && !text.contains("large effect"),
+        "{text}"
+    );
     assert!(text.contains("n/a"), "{text}");
     assert_eq!(
-        compare(&[&a, &b, "--fail-if-worse", "vehicle_hours"]).status.code(),
+        compare(&[&a, &b, "--fail-if-worse", "vehicle_hours"])
+            .status
+            .code(),
         Some(2)
     );
 }
@@ -392,5 +400,8 @@ fn every_edit_is_listed_and_a_cut_off_warns() {
     );
     let j = compare_json(&[&a, &b]);
     assert_eq!(j["edits"]["b"].as_array().unwrap().len(), 4, "{j}");
-    assert!(j["warnings"][0].as_str().unwrap().contains("cuts off"), "{j}");
+    assert!(
+        j["warnings"][0].as_str().unwrap().contains("cuts off"),
+        "{j}"
+    );
 }

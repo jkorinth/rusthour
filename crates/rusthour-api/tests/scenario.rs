@@ -163,7 +163,8 @@ fn durations_must_be_whole_steps() {
     assert_eq!(check("250ms", 50), Ok(5));
     let err = check("250ms", 100).unwrap_err();
     assert!(err.contains("not a whole number of 100 ms steps"), "{err}");
-    assert_eq!(check("0s", 100), Ok(0));
+    let err = check("0s", 100).unwrap_err();
+    assert!(err.contains("duration: must be longer than 0"), "{err}");
     let err = parse("format = 1\nseeds = { from = 5, to = 1 }\n")
         .unwrap()
         .check()

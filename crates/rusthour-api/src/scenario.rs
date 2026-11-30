@@ -343,6 +343,7 @@ impl Scenario {
                     self.duration, self.dt_ms
                 ),
             ),
+            Ok(0) => error("duration", "must be longer than 0".to_owned()),
             Ok(ms) if dt_ok => steps = ms / u64::from(self.dt_ms),
             Ok(_) => {}
         }
