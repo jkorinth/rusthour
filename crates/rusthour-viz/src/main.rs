@@ -203,7 +203,7 @@ impl Viewer {
             self.edits.errors = vec![rusthour_api::PatchError::Map(e)];
             return;
         }
-        self.edits.ran(refs, &warnings);
+        self.edits.ran(self.traffic.network(), refs, &warnings);
         let net = self.traffic.network();
         self.stats = (
             std::mem::take(&mut self.stats.0),
