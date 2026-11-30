@@ -231,6 +231,7 @@ extend them.
 | M5.9 | Scenario + patch → CLI comparison end-to-end: worked example `examples/ab-roundabout` (Berliner Ring roundabout at 1,000 vehicles), an end-to-end test on a grid, `run --duration`, `compare` warns below 5 seeds; delay checked against demand (34 s at 50 vehicles to 1,004 s at 5,000, free-flow time correct; 5,000 is past capacity, 500–1,000 is town traffic; ADR-0010 addendum M5.9) | done | feat/M5.9-ab-study |
 | M5.10 | Core step performance: `step_multilane/5000` is about 1.15 ms on the 2-core dev container (routing about 8% of it); profile the vehicle update, lane changes and lane-queue access, and reach ≤ 0.7 ms or re-set the target with evidence; multi-seed `compare` runs are where step cost starts to matter (M4 architect review); target re-set: 0.7 ms not reached, instructions per step 6.38 M → 5.16 M (−19%), new target ≤ 5.2 M, evidence and the next levers in the ADR-0004 addendum M5.10 | done | perf/M5.10-step |
 | M5.11 | M5 user trial (docs/trials/M5.md) | done | docs/M5.11-trial |
+| M5.12 | M5 trial fixes (core): roundabout entries queue while the ring is nearly empty (trial finding 18) | claimed | fix/M5.12-roundabout-entries |
 
 **Acceptance:** a user can replace an intersection with a roundabout in the
 viewer, save it, and get a statistical before/after report from the CLI.
