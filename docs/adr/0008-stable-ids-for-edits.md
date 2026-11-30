@@ -420,3 +420,92 @@ The decisions M5.1 took where the ADR left room.
 
   The closure warns that it cuts off 6 roads behind it. The hash without
   patches equals the one of `main`.
+
+## Addendum (M5.3): the roundabout edit as built
+
+- **Format:** `kind = "roundabout"` with `id`, `junction` (a `NodeRef`,
+  named like `junction_control`'s), `arms` (the keys of every road into and
+  out of the junction, §8), and optional `radius_m` (5–50 m, default 13 m)
+  and `lanes` (ring lanes, 1–3, default 1):
+
+  ```toml
+  [[edit]]
+  kind = "roundabout"
+  id = "roundabout-1"
+  junction = { node = 11324171 }
+  arms = [
+    { way = 5207821, from_node = 11324171, to_node = 36429410 },
+    { way = 5207821, from_node = 36429410, to_node = 11324171 },
+    # … one entry per road into or out of the junction
+  ]
+  ```
+
+  `arms` is required: an edit without it could not notice a new arm. A
+  wrong list fails with `PatchError::ArmsChanged`, which lists the keys
+  gone and new, so a hand-written edit can be completed from the message.
+- **Arms** are grouped by neighbour node as in ADR-0005 §1. An arm's
+  direction is where its first road (in road order) crosses the circle of
+  `radius_m` around the junction; its ring node sits there, and its other
+  roads end there too. Arms are sorted by the pseudo-angle of that
+  direction, so the order follows the roads where they meet the ring
+  rather than their first segment (ADR-0005 uses `start_dir`); the two
+  differ only for roads that bend within the radius.
+- **Geometry:** each arm road loses the part of its polyline inside the
+  circle and ends (or starts) at its ring node. Ring road `n` is an arc
+  from ring node `n` to `n + 1`, counter-clockwise, drawn by halving the
+  arc until chords are at most 0.4 × the radius (about 23°), so its length
+  is within 0.7% of the arc's. Only basic operations and `sqrt` are used,
+  as in the core, so the patched network is the same on every platform.
+  The default radius is the centre line of a single-lane urban roundabout
+  of 26–35 m outer diameter (FGSV 2006; FHWA, NCHRP Report 672).
+- **Ring roads:** flagged `roundabout`, 30 km/h, no name or OSM key, the
+  highest class of the arms. The engine then gives each ring node with an
+  entry the ADR-0009 controller (`ring_into` finds the created ring); ring
+  nodes without an entry keep `Priority`.
+- **Movements:** those through the junction are replaced by entry → ring,
+  ring → ring and ring → exit at each ring node. Every movement the
+  junction had is a route through the ring; a U-turn is a full circle.
+- **Signs and lanes:** entries end in give-way. Signals or stop signs on
+  the arms give one `ControlDropped` warning, and the entries' control
+  counts as set by this edit, so an earlier `junction_control` gets an
+  `Overrides` warning. Turn lanes on entries are cleared, with a
+  `TurnLanesReset` warning per road; lane counts stay.
+- **Errors** (`Invalid`, nothing applied): a radius or lane count out of
+  range; fewer than 3 arms; a road at the junction without a key or
+  looping back to it; an arm that would be shorter than 5 m once cut at
+  the ring (a road shorter than `radius_m` + 5 m), or two arms meeting the
+  ring less than 5 m apart.
+- **The old node** is removed from the network after all edits, as §5
+  says; nodes after it move down by one. `Refs` keeps its key as
+  `Deleted { by }`.
+- **Viewer:** it reads no patches yet (M5.4). For the check, the patched
+  network was written to a `.rhnet` file and opened with `--map` under
+  Xvfb: the ring, the shortened arms and circulating cars draw correctly. The viewer draws whatever network it is given, through
+  `Placement`, so it needs no change to draw a ring.
+- **Demo (sanity check, no statistics):** bensheim-5km, the signalled
+  crossing of Berliner Ring, Robert-Bosch-Straße and Hagenstraße (node
+  11324171; four two-way arms of 50–175 m, three with turn lanes) as a
+  13 m roundabout; 5,000 vehicles, the default mixes, 72,000 steps (2
+  simulated hours), release build. The edit warns that the signals and
+  three entries' turn lanes are dropped. *Passed* counts vehicles that went
+  from an arm into the junction and out onto another arm; *delay* is their
+  time from entering the arm road to leaving onto the exit, minus the arm's
+  free-flow time, so after the conversion it includes the 2–7 s on the
+  ring. A scratch harness measured it from snapshots every step.
+
+  | Seed | Arrivals/h before → after | Removed before → after | Passed before → after | Delay before → after (s) |
+  | --- | --- | --- | --- | --- |
+  | 42 | 5,666 → 5,716 | 63 → 67 | 1,984 → 2,282 | 62.6 → 95.5 |
+  | 1 | 5,586 → 5,472 | 45 → 34 | 2,058 → 2,247 | 74.2 → 96.4 |
+  | 2 | 5,766 → 5,682 | 77 → 55 | 1,987 → 2,185 | 57.9 → 94.5 |
+  | 3 | 5,684 → 5,766 | 49 → 40 | 1,908 → 2,165 | 74.1 → 116.9 |
+  | Mean | 5,676 → 5,659 | 58.5 → 49 | 1,984 → 2,220 | 67.2 → 100.8 |
+
+  - Network arrivals and removals change within the spread between seeds.
+  - 12% more vehicles pass the junction, probably because routing no
+    longer expects a red light there (the signal prior, ADR-0005 §2).
+  - Their delay rises by about half. About 1,110 veh/h enter a single-lane
+    ring, and ADR-0009 measured this engine's entry capacity at half the
+    HCM's at moderate circulating flow (queue discharge from standstill,
+    now in the backlog). Whether a real roundabout would do better here
+    is for M5.6–M5.8's statistics after that fix, not for this check.
