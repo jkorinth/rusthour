@@ -120,11 +120,18 @@ impl Traffic {
     }
 
     /// Restarts as [`Self::reset`] does, on `network` (the map with other
-    /// edits); keeps the running mix while the edited one is invalid.
+    /// edits). A column of the edited mix that is all 0 keeps the running
+    /// shares, put back in the panel, so the panel shows what runs.
     pub fn restart_on(&mut self, network: Network) -> Result<(), NetworkError> {
-        if let (Ok(drivers), Ok(fleet)) = (self.drivers.weights(), self.fleet.weights()) {
-            self.config.profile_mix = drivers;
-            self.config.class_mix = fleet;
+        // Weights sum to a million: a weight over 10,000 is a percentage.
+        let percent = |w: [u32; 4]| w.map(|w| f64::from(w) / 1e4);
+        match self.drivers.weights() {
+            Ok(w) => self.config.profile_mix = w,
+            Err(_) => self.drivers = DriverMix::from_shares(percent(self.config.profile_mix)),
+        }
+        match self.fleet.weights() {
+            Ok(w) => self.config.class_mix = w,
+            Err(_) => self.fleet = FleetMix::from_shares(percent(self.config.class_mix)),
         }
         let in_range =
             |t: &DriverTuning| TUNING_FIELDS.iter().all(|f| f.range.contains(&(f.get)(t)));
@@ -382,6 +389,23 @@ mod tests {
         assert_eq!(t.status().tick, 0);
         run(&mut t, 300);
         assert!(t.snapshot.class.iter().all(|&c| c == VehicleClass::Truck));
+    }
+
+    #[test]
+    fn regression_m5_14_an_edit_restarts_with_the_mix_the_panel_shows() {
+        use rusthour_api::{DriverMix, FleetMix};
+        let mut t = traffic();
+        let running = t.drivers;
+        t.drivers = DriverMix::from_shares([0.0; 4]);
+        t.fleet = FleetMix::from_shares([0.0, 0.0, 1.0, 0.0]);
+        // A network edit restarts even though "Reset" is off.
+        let network = t.network().clone();
+        t.restart_on(network).unwrap();
+        assert_eq!(t.status().tick, 0);
+        assert!(t.mix_valid(), "the panel shows the mix that runs again");
+        assert!(!t.edits_pending());
+        assert_eq!(t.drivers.weights(), running.weights());
+        assert_eq!(t.fleet, FleetMix::from_shares([0.0, 0.0, 1.0, 0.0]));
     }
 
     #[test]
