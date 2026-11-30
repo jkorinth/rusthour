@@ -260,3 +260,57 @@ edit; 5,000 vehicles, 1 h, seeds 1–10, default mixes, release build.
 - **Roads:** Berliner Ring gains about 75 veh/h on each side of the
   junction, and the B 47 loses about 60 veh/h. Routing no longer expects a
   red light at the junction, so traffic moves onto it.
+
+## Addendum (M5.9): delay against demand
+
+M5.8 measured a mean delay of about 990 s against about 1,380 s of travel
+time at 5,000 vehicles. That is a plausible result for a jammed network,
+or a free-flow time that is too short. This check separates the two:
+delay must go to about the junctions' own cost at very low demand and grow
+smoothly with demand.
+
+Setup: bensheim-5km, 1 simulated hour, seeds 1 and 2 (means shown),
+default mixes, release build, `main` at 9a1eeba. *TTI* is the travel time
+index, travel time over free-flow time.
+
+| Vehicles | Throughput (veh/h) | Travel time (s) | Free-flow (s) | Delay (s) | TTI | Stops per trip | Removed per 1000 arrivals |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 50 | 602 | 286 | 252 | 34 | 1.14 | 1.0 | 0 |
+| 500 | 4,092 | 402 | 314 | 89 | 1.28 | 2.6 | 0 |
+| 1,000 | 5,738 | 542 | 354 | 188 | 1.53 | 5.9 | 0 |
+| 2,000 | 6,210 | 826 | 402 | 424 | 2.05 | 13.9 | 0 |
+| 5,000 | 5,530 | 1,392 | 388 | 1,004 | 3.59 | 32.2 | 4.5 |
+
+**The free-flow time is right.** Delay grows smoothly with demand. At 50
+vehicles, the remaining 34 s is what the junctions cost a lone driver, and
+the movement delays account for all of it (35 s per trip):
+
+- signals: 2.4 per trip, 7.2 s each, so 17 s per trip;
+- stop signs and give-way signs: about 1 s per trip;
+- the other passages, 35 per trip at 0.5 s each, so 17 s: mostly the
+  start-up after a stop at a signal (it falls on the next road, §2), and
+  yielding by rank at unsigned junctions.
+
+The free-flow time cannot hide a delay of this size. It uses each
+driver's own desired speed (`min(desired factor × limit, cap)`), the
+speed the driver would actually reach. It covers the whole length the
+vehicle drives, because there is no extra path through junctions, and a
+vehicle that enters an empty lane enters at that speed. The free-flow time
+grows from 252 s to about 400 s with demand because routing sends trips
+around jams, so they drive farther (2.5 km to 3.5 km). It does not change
+the delay.
+
+**5,000 vehicles is a jammed network.** Throughput peaks at about 6,200
+trips/h near 2,000 vehicles and falls beyond that. At 5,000, trips take
+3.6 times their free-flow time, with about 32 stops each. M2 chose 5,000
+as a performance target and a gridlock stress test (the M2 acceptance
+check, ADR-0004), not as a realistic level of traffic. For ordinary town
+traffic in this area, use 500 to 1,000 vehicles (TTI 1.3 to 1.5, about what
+a busy town sees at rush hour); 2,000 is a peak at capacity. The worked example
+(`examples/ab-roundabout`) uses 1,000.
+
+At 1,000 vehicles, the M5.8 demo's roundabout looks different. 595
+vehicles enter it instead of 298, and each waits 1.6 s instead of 13.3 s.
+The headline values still show no significant change (10 seeds). At 5,000,
+the roundabout's entry capacity (ADR-0009) is the limit. At 1,000 it is
+not.
