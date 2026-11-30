@@ -1,0 +1,11 @@
+# The same as base.toml, with the crossing replaced by a roundabout.
+format = 1
+vehicles = 1000
+duration = "1h"
+seeds = { from = 1, to = 10 }
+metrics = true
+patches = ["roundabout.patch.toml"]
+
+[map]
+path = "bensheim-5km.rhnet"
+area = "bensheim-5km"
