@@ -467,7 +467,8 @@ pub enum PatchWarning {
     },
     /// Closures cut roads off the part of the map trips use.
     CutOff {
-        /// The closing edits.
+        /// The closing edits that cut them off: those reaching them through
+        /// their nodes, directly or over other closed roads.
         edits: Vec<EditId>,
         /// How many roads are cut off.
         count: usize,
@@ -773,13 +774,9 @@ impl<'a> Work<'a> {
         self.net.connections.retain(|c| {
             closed[c.from_road.0 as usize].is_none() && closed[c.to_road.0 as usize].is_none()
         });
-        let mut edits: Vec<EditId> = Vec::new();
         for (r, by) in self.net.roads.iter_mut().zip(closed) {
-            if let Some(by) = by {
+            if by.is_some() {
                 r.end_control = EndControl::None;
-                if !edits.contains(by) {
-                    edits.push((*by).clone());
-                }
             }
         }
         let (Ok(before), Ok(after)) = (routable(base), routable(&self.net)) else {
@@ -790,6 +787,38 @@ impl<'a> Work<'a> {
             .collect();
         if cut.is_empty() {
             return;
+        }
+        // The closures that cut: those reaching the cut-off roads through
+        // their nodes, directly or over other closed roads.
+        // shortcut: a closure inside the cut-off part is named too, though it
+        // only cuts with the others; reroute per closure if that misleads.
+        let mut at: HashSet<NodeId> = (cut.iter())
+            .flat_map(|&r| {
+                let r = &self.net.roads[r.0 as usize];
+                [r.from_node, r.to_node]
+            })
+            .collect();
+        let mut cutting = vec![false; self.net.roads.len()];
+        loop {
+            let before = at.len();
+            for (i, r) in self.net.roads.iter().enumerate() {
+                if self.closed[i].is_some()
+                    && (at.contains(&r.from_node) || at.contains(&r.to_node))
+                {
+                    cutting[i] = true;
+                    at.extend([r.from_node, r.to_node]);
+                }
+            }
+            if at.len() == before {
+                break;
+            }
+        }
+        let mut edits: Vec<EditId> = Vec::new();
+        for (by, _) in self.closed.iter().zip(&cutting).filter(|(_, c)| **c) {
+            let by = by.expect("closed");
+            if !edits.contains(by) {
+                edits.push(by.clone());
+            }
         }
         let mut roads: Vec<RoadRef> = cut
             .iter()
