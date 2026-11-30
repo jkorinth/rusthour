@@ -59,6 +59,15 @@ impl<'a> Work<'a> {
             );
         }
         let Some(node) = node else { return };
+        let net = &self.net;
+        if (net.roads.iter()).any(|r| r.roundabout && (r.from_node == node || r.to_node == node)) {
+            return self.invalid(
+                id,
+                format!(
+                    "junction {junction} is on the ring of a roundabout, so it can't become one"
+                ),
+            );
+        }
         let Some(mut arms) = self.arms(id, junction, node, recorded, radius) else {
             return;
         };

@@ -517,6 +517,28 @@ fn a_hand_written_toml_patch_parses_and_typos_are_errors() {
     let typo = text.replace("kmh = 30", "kmh = 30\nlane = 2");
     let err = toml::from_str::<Patch>(&typo).unwrap_err().to_string();
     assert!(err.contains("lane"), "{err}");
+    // At the key's own line, not the table's (M5 trial, finding 7).
+    assert!(err.contains("line 11"), "{err}");
+    let err = toml::from_str::<Patch>(&text.replace("{ node =", "{ nod ="))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("line 15") && err.contains("{ node = <OSM node id> }"),
+        "{err}"
+    );
+    let err = toml::from_str::<Patch>(&text.replace("kmh = 30", "kmh = 30\ncontrol = \"stop\""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("`control`") && err.contains("speed_limit"),
+        "{err}"
+    );
+    let no_arms = "[[edit]]\nkind = \"roundabout\"\nid = \"r\"\njunction = { node = 1 }\n";
+    let err = toml::from_str::<Patch>(no_arms).unwrap_err().to_string();
+    assert!(
+        err.contains("needs `arms`") && err.contains("Save patch"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -865,4 +887,66 @@ fn a_converted_junction_keeps_traffic_moving() {
         n: 0,
     };
     assert_eq!(first.key, Some(made));
+}
+
+#[test]
+fn a_patch_for_another_area_says_so_before_its_errors() {
+    let net = grid(2);
+    let made_on = MapRef {
+        area: "bensheim-5km".into(),
+        source_date: "2026-11-10".into(),
+    };
+    let here = MapRef {
+        area: "bensheim-2km".into(),
+        source_date: "2026-11-10".into(),
+    };
+    let gone = Edit::Close {
+        id: "close-1".into(),
+        road: RoadRef::Osm(OsmWayPart {
+            way: 9,
+            from_node: 1,
+            to_node: 2,
+        }),
+    };
+    let patch = Patch {
+        map: Some(made_on),
+        edits: vec![gone],
+    };
+    let errors = apply(&net, &here, std::slice::from_ref(&patch)).unwrap_err();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    let first = errors[0].to_string();
+    assert!(
+        first.contains("this patch was made for bensheim-5km; the map is bensheim-2km"),
+        "{first}"
+    );
+    // On the right area, only the edit's own error.
+    let errors = apply(&net, &MapRef::default(), &[Patch { map: None, ..patch }]).unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+}
+
+/// M5 trial, finding 10.
+#[test]
+fn regression_m5_13_a_junction_on_a_ring_cannot_become_a_roundabout() {
+    let net = grid(3);
+    let on_ring = Edit::Roundabout {
+        id: "roundabout-2".into(),
+        junction: NodeRef::Created {
+            edit: "roundabout-1".into(),
+            n: 0,
+        },
+        arms: vec![],
+        radius_m: Some(5.0),
+        lanes: None,
+    };
+    let errors = apply(
+        &net,
+        &MapRef::default(),
+        &patch(vec![roundabout(&net), on_ring]),
+    )
+    .unwrap_err();
+    let text = errors[0].to_string();
+    assert!(
+        text.contains("`roundabout-2`") && text.contains("on the ring of a roundabout"),
+        "{text}"
+    );
 }

@@ -563,6 +563,42 @@ fn steps_0_checks_without_running() {
 }
 
 #[test]
+fn patch_errors_point_at_their_line_and_exit_2() {
+    let dir = std::env::temp_dir().join(format!("rusthour-cli-typo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let map = ring_map(&dir);
+    let map = map.to_str().unwrap();
+    let patch = dir.join("typo.toml");
+    let try_patch = |text: &str| {
+        std::fs::write(&patch, text).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_rusthour"))
+            .args(["run", "--map", map, "--patch", patch.to_str().unwrap()])
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    // The error points at the mistyped key's own line, and exits 2 like
+    // every other patch error (M5 trial, finding 7).
+    let (code, err) = try_patch(
+        "[[edit]]\nkind = \"speed_limit\"\nid = \"s\"\n\
+         road = { way = 700, from_node = 1, to_node = 2 }\nkph = 50\n",
+    );
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("line 5") && err.contains("kph"), "{err}");
+    let (code, err) = try_patch(
+        "[[edit]]\nkind = \"junction_control\"\nid = \"j\"\njunction = { nod = 1 }\n\
+         control = \"stop\"\n",
+    );
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("line 4") && err.contains("{ node = "), "{err}");
+    assert!(!err.contains("untagged"), "{err}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
 fn metrics_output_is_compact() {
     let dir = std::env::temp_dir().join(format!("rusthour-cli-compact-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

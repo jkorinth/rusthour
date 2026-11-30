@@ -48,7 +48,8 @@ pub struct Patch {
 /// One change to the network. Each has an `id`, unique across all patches
 /// of a run, and addresses its target by stable key (ADR-0008).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+// Read through `RawEdit`, which denies unknown fields.
+#[serde(tag = "kind", rename_all = "snake_case", try_from = "RawEdit")]
 #[non_exhaustive]
 pub enum Edit {
     /// Sets the control at the end of every road into a junction: all-way
@@ -136,6 +137,117 @@ pub enum Edit {
     },
 }
 
+/// The edit kinds, as patch files name them.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    JunctionControl,
+    ArmControl,
+    Lanes,
+    TurnLanes,
+    SpeedLimit,
+    Close,
+    Reopen,
+    Roundabout,
+}
+
+/// An edit as read, every field optional: read as a plain table, unlike
+/// an internally tagged enum, so a parse error keeps the line of the key
+/// it is about (M5 trial, finding 7).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEdit {
+    kind: Kind,
+    id: EditId,
+    junction: Option<NodeRef>,
+    road: Option<RoadRef>,
+    control: Option<EndControl>,
+    lanes: Option<u8>,
+    turn_lanes: Option<String>,
+    kmh: Option<f64>,
+    arms: Option<Vec<RoadRef>>,
+    radius_m: Option<f64>,
+}
+
+impl TryFrom<RawEdit> for Edit {
+    type Error = String;
+
+    fn try_from(mut r: RawEdit) -> Result<Self, String> {
+        let name = match r.kind {
+            Kind::JunctionControl => "junction_control",
+            Kind::ArmControl => "arm_control",
+            Kind::Lanes => "lanes",
+            Kind::TurnLanes => "turn_lanes",
+            Kind::SpeedLimit => "speed_limit",
+            Kind::Close => "close",
+            Kind::Reopen => "reopen",
+            Kind::Roundabout => "roundabout",
+        };
+        let need = |field: &str| format!("a `{name}` edit needs `{field}`");
+        let id = r.id;
+        let edit = match r.kind {
+            Kind::JunctionControl => Self::JunctionControl {
+                id,
+                junction: r.junction.take().ok_or_else(|| need("junction"))?,
+                control: r.control.take().ok_or_else(|| need("control"))?,
+            },
+            Kind::ArmControl => Self::ArmControl {
+                id,
+                road: r.road.take().ok_or_else(|| need("road"))?,
+                control: r.control.take().ok_or_else(|| need("control"))?,
+            },
+            Kind::Lanes => Self::Lanes {
+                id,
+                road: r.road.take().ok_or_else(|| need("road"))?,
+                lanes: r.lanes.take().ok_or_else(|| need("lanes"))?,
+            },
+            Kind::TurnLanes => Self::TurnLanes {
+                id,
+                road: r.road.take().ok_or_else(|| need("road"))?,
+                turn_lanes: r.turn_lanes.take().ok_or_else(|| need("turn_lanes"))?,
+            },
+            Kind::SpeedLimit => Self::SpeedLimit {
+                id,
+                road: r.road.take().ok_or_else(|| need("road"))?,
+                kmh: r.kmh.take().ok_or_else(|| need("kmh"))?,
+            },
+            Kind::Close => Self::Close {
+                id,
+                road: r.road.take().ok_or_else(|| need("road"))?,
+            },
+            Kind::Reopen => Self::Reopen {
+                id,
+                road: r.road.take().ok_or_else(|| need("road"))?,
+            },
+            Kind::Roundabout => Self::Roundabout {
+                id,
+                junction: r.junction.take().ok_or_else(|| need("junction"))?,
+                arms: r.arms.take().ok_or_else(|| {
+                    need("arms")
+                        + ": the keys of every road into or out of the junction; the viewer's \
+                           \"Save patch\" writes them"
+                })?,
+                radius_m: r.radius_m.take(),
+                lanes: r.lanes.take(),
+            },
+        };
+        let left = [
+            ("junction", r.junction.is_some()),
+            ("road", r.road.is_some()),
+            ("control", r.control.is_some()),
+            ("lanes", r.lanes.is_some()),
+            ("turn_lanes", r.turn_lanes.is_some()),
+            ("kmh", r.kmh.is_some()),
+            ("arms", r.arms.is_some()),
+            ("radius_m", r.radius_m.is_some()),
+        ];
+        match left.iter().find(|(_, set)| *set) {
+            Some((field, _)) => Err(format!("`{field}` is not a field of a `{name}` edit")),
+            None => Ok(edit),
+        }
+    }
+}
+
 impl Edit {
     /// The edit's id.
     #[must_use]
@@ -209,6 +321,14 @@ pub enum PatchError {
         /// Roads at the junction the edit didn't record, in key order.
         new: Vec<RoadRef>,
     },
+    /// A patch with failing edits was made for another area; listed first,
+    /// as it likely explains the rest.
+    OtherArea {
+        /// The map the patch names.
+        patch: MapRef,
+        /// The map it was applied to.
+        map: MapRef,
+    },
 }
 
 impl fmt::Display for PatchError {
@@ -278,6 +398,12 @@ impl fmt::Display for PatchError {
                     list(new)
                 )
             }
+            Self::OtherArea { patch, map } => write!(
+                f,
+                "this patch was made for {}; the map is {}, so the roads and junctions its edits \
+                 name may not be on it",
+                patch.area, map.area
+            ),
         }
     }
 }
@@ -711,7 +837,7 @@ pub fn apply(
         errors: Vec::new(),
     };
     let mut ids = HashSet::new();
-    let mut other_maps = Vec::new();
+    let mut other_maps: Vec<MapRef> = Vec::new();
     for patch in patches {
         if let Some(made_on) = &patch.map
             && made_on != map
@@ -733,7 +859,12 @@ pub fn apply(
         }
     }
     if !work.errors.is_empty() {
-        return Err(work.errors);
+        let other_areas = other_maps.into_iter().filter(|m| m.area != map.area);
+        let first = other_areas.map(|patch| PatchError::OtherArea {
+            patch,
+            map: map.clone(),
+        });
+        return Err(first.chain(work.errors).collect());
     }
     work.close_roads(base);
     work.drop_removed_nodes();
