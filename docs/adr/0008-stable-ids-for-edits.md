@@ -509,3 +509,30 @@ The decisions M5.1 took where the ADR left room.
     HCM's at moderate circulating flow (queue discharge from standstill,
     now in the backlog). Whether a real roundabout would do better here
     is for M5.6–M5.8's statistics after that fix, not for this check.
+
+## Addendum (M5.5): patches in a scenario file
+
+- `rusthour-api::Scenario` (format 1) is the run's settings in one TOML
+  file: `[map]` (`path`, plus an optional `area` and `source_date` that
+  warn on mismatch, as a patch's `[map]` does), `vehicles`, `duration`,
+  `dt_ms`, `seeds` (a list or `{ from, to }`), `[drivers]` and `[fleet]`
+  (ADR-0006 M4.3 addendum), `[tuning.<profile>]` (the `Tuning` field
+  names) and edits, inline as `[[edit]]` tables or by file in `patches`.
+  Every field but `format` has the default `rusthour run` used before, so
+  `format = 1` alone runs what no options ran (same state hash).
+- **Order:** the inline edits first, then the `patches` files, then the
+  CLI's `--patch` files, all through one `apply` call, so edit ids are
+  unique across all of them and every failure is listed together.
+- **Validation** is in the api: unknown fields fail parsing (serde);
+  `Scenario::check` collects every bad value (format, missing map, duration
+  not a whole number of steps, `dt_ms`, seeds, mixes, tuning ranges) as
+  `ScenarioError { field, message }`. Reading files stays with the
+  frontend; paths resolve relative to the scenario file
+  (`resolve_paths`).
+- **Traceability:** `rusthour run` echoes the scenario as run (paths
+  resolved, map area and date filled in, options applied) and
+  `network_hash`, FNV-1a of the patched network encoded as `.rhnet`: same
+  map and same edits give the same hash.
+- The viewer doesn't read scenario files yet: it has no patch support or
+  seed setting to map them onto; M5.4 (patches) and M6.5 (scenario picker)
+  bring those.
