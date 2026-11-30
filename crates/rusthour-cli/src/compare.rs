@@ -343,11 +343,8 @@ fn road_names(a: &Side) -> HashMap<RoadRef, String> {
         .collect()
 }
 
-/// Compares the results at `a` and `b`. Returns the report (text, or JSON
-/// if `as_json`) and the headline values where B is significantly worse.
-pub fn compare(a: &Path, b: &Path, as_json: bool) -> (String, Vec<&'static str>) {
-    let (sa, sb) = (Side::read(a), Side::read(b));
-    let paired = sa.seeds == sb.seeds;
+/// What makes A and B less comparable than they should be.
+fn warnings(sa: &Side, sb: &Side, paired: bool) -> Vec<String> {
     let mut warnings = Vec::new();
     if sa.result["map_hash"] != sb.result["map_hash"] {
         warnings.push("A and B ran on different maps (`map_hash`)".to_owned());
@@ -357,12 +354,28 @@ pub fn compare(a: &Path, b: &Path, as_json: bool) -> (String, Vec<&'static str>)
             "A and B ran different seeds; comparing by Welch's t test, not paired".to_owned(),
         );
     }
+    let (na, nb) = (sa.seeds.len(), sb.seeds.len());
+    if na.min(nb) < 5 {
+        warnings.push(format!(
+            "only {na} seeds in A and {nb} in B; with fewer than 5 the intervals are wide and \
+             effect sizes unreliable"
+        ));
+    }
     for field in ["duration", "dt_ms", "vehicles"] {
         let (x, y) = (&sa.result["scenario"][field], &sb.result["scenario"][field]);
         if x != y {
             warnings.push(format!("A and B differ in `{field}`: {x} and {y}"));
         }
     }
+    warnings
+}
+
+/// Compares the results at `a` and `b`. Returns the report (text, or JSON
+/// if `as_json`) and the headline values where B is significantly worse.
+pub fn compare(a: &Path, b: &Path, as_json: bool) -> (String, Vec<&'static str>) {
+    let (sa, sb) = (Side::read(a), Side::read(b));
+    let paired = sa.seeds == sb.seeds;
+    let warnings = warnings(&sa, &sb, paired);
     for w in &warnings {
         eprintln!("warning: {w}");
     }

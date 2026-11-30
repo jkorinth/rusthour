@@ -200,6 +200,24 @@ fn different_seeds_use_welch_and_warn() {
 }
 
 #[test]
+fn fewer_than_five_seeds_warn() {
+    let dir = Dir::new("few");
+    let seeds = [1, 2, 3];
+    let a = dir.write("a.json", &result(&seeds, |_| 0.0, &[], &[], &json!([])));
+    let b = dir.write("b.json", &result(&seeds, |_| 1.0, &[], &[], &json!([])));
+    let out = compare(&[&a, &b]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("warning: only 3 seeds in A and 3 in B"),
+        "{err}"
+    );
+    let (a, b) = twelve_seconds_worse(&dir);
+    let err = String::from_utf8_lossy(&compare(&[&a, &b]).stderr).into_owned();
+    assert!(!err.contains("seeds"), "{err}");
+}
+
+#[test]
 fn roads_and_junctions_match_by_key_and_edits_are_listed_apart() {
     let dir = Dir::new("keys");
     let junction = NodeRef::Osm { node: 5 };
