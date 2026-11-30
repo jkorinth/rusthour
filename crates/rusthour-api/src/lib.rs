@@ -8,6 +8,7 @@
 compile_error!("the `server` feature is native-only");
 
 mod inspect;
+mod metrics;
 mod mix;
 mod network;
 mod pacer;
@@ -24,6 +25,7 @@ use serde::{Deserialize, Serialize};
 pub use inspect::{
     DriverInfo, Gone, MovementInfo, RoadInfo, StopCause, TurnType, VehicleInfo, WaitReason,
 };
+pub use metrics::{Metrics, MovementMetrics, NetworkMetrics, RoadMetrics, TripMetrics};
 pub use mix::{DriverMix, FleetMix, MixError};
 pub use network::{
     Connection, EndControl, MAX_LANES, NETWORK_SCHEMA_VERSION, Network, NetworkError, Node, NodeId,
@@ -102,6 +104,11 @@ pub trait Simulation {
     /// Writes every signal's state and seconds to its next change into
     /// `out`, replacing its contents and reusing its buffers.
     fn signals_into(&self, out: &mut SignalSnapshot);
+
+    /// The run's metrics so far (ADR-0010); empty if `Config::metrics` is
+    /// off. Costs O(roads + movements) and allocates: ask at the end of a
+    /// run or a few times per second, not every step.
+    fn metrics(&self) -> Metrics;
 }
 
 /// Step lengths the driver model can run at (ms); it is tuned for 100.
@@ -113,6 +120,8 @@ pub struct InProcess {
     engine: rusthour_core::Engine,
     // The core keeps its own layout; this copy answers geometry queries.
     network: Network,
+    /// Stable keys for metrics; from the OSM ids if not given.
+    refs: Option<Refs>,
 }
 
 impl InProcess {
@@ -131,6 +140,7 @@ impl InProcess {
         Self {
             engine: rusthour_core::Engine::new(config, seed),
             network: Network::default(),
+            refs: None,
         }
     }
 
@@ -149,7 +159,17 @@ impl InProcess {
         Ok(Self {
             engine: rusthour_core::Engine::with_network(config, seed, core),
             network,
+            refs: None,
         })
+    }
+
+    /// Names roads and junctions in [`Metrics`] by `refs`, the keys
+    /// [`apply`] returned for this network, so items an edit created keep
+    /// theirs; without it only items with OSM ids have a key.
+    #[must_use]
+    pub fn with_refs(mut self, refs: Refs) -> Self {
+        self.refs = Some(refs);
+        self
     }
 }
 
@@ -245,6 +265,13 @@ impl Simulation for InProcess {
 
     fn inspect_road(&self, road: RoadId) -> Option<RoadInfo> {
         inspect::road(&self.engine, &self.network, road)
+    }
+
+    fn metrics(&self) -> Metrics {
+        match &self.refs {
+            Some(refs) => metrics::of(&self.engine, &self.network, refs),
+            None => metrics::of(&self.engine, &self.network, &Refs::new(&self.network)),
+        }
     }
 
     fn signals_into(&self, out: &mut SignalSnapshot) {
@@ -411,6 +438,44 @@ mod tests {
             sim.state_hash()
         };
         assert_eq!(run(true), run(false));
+    }
+
+    #[test]
+    fn metrics_balance_and_round_trip_through_json() {
+        let config = Config {
+            target_vehicles: 40,
+            stuck_timeout_s: 1,
+            ..Config::default()
+        };
+        let mut net = ring();
+        net.roads[2].end_control = crate::EndControl::Signals;
+        let mut sim = InProcess::with_network(config, 2, net).unwrap();
+        sim.step(3000);
+        let m = sim.metrics();
+        let status = sim.status();
+        assert!((m.sim_time_s - 300.0).abs() < 1e-9);
+        assert_eq!(m.arrived.trips, u64::from(status.arrived));
+        assert_eq!(m.removed.trips, u64::from(status.removed_stuck));
+        assert_eq!(m.network.active, u64::from(status.vehicles));
+        assert_eq!(m.roads.len(), 3);
+        for r in &m.roads {
+            let on_road = sim.inspect_road(r.road).unwrap().vehicles;
+            assert_eq!(r.entries, r.exits + r.removed + on_road, "{r:?}");
+        }
+        assert_eq!(m.movements.len(), 3);
+        assert!(
+            m.movements
+                .iter()
+                .all(|mv| mv.junction == sim.network().roads[mv.from_road.0 as usize].to_node)
+        );
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(serde_json::from_str::<Metrics>(&json).unwrap(), m);
+        let off = Config {
+            metrics: false,
+            ..config
+        };
+        let quiet = InProcess::with_network(off, 2, ring()).unwrap();
+        assert_eq!(quiet.metrics().roads, []);
     }
 
     #[test]

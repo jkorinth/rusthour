@@ -828,7 +828,9 @@ fn a_converted_junction_keeps_traffic_moving() {
         target_vehicles: 120,
         ..Config::default()
     };
-    let mut sim = InProcess::with_network(config, 3, out).unwrap();
+    let mut sim = InProcess::with_network(config, 3, out)
+        .unwrap()
+        .with_refs(refs);
     let mut snap = VehicleSnapshot::default();
     let mut standing: std::collections::HashMap<_, u32> = std::collections::HashMap::new();
     let (mut circulated, mut arrived) = (0, 0);
@@ -855,4 +857,12 @@ fn a_converted_junction_keeps_traffic_moving() {
     }
     assert!(circulated > 1000, "{circulated}");
     assert_eq!(sim.status().removed_stuck, 0);
+    // Metrics name the ring roads by the edit that made them (ADR-0010).
+    let metrics = sim.metrics();
+    let first = metrics.roads.iter().find(|r| r.road == ring[0]).unwrap();
+    let made = RoadRef::Created {
+        edit: "roundabout-1".into(),
+        n: 0,
+    };
+    assert_eq!(first.key, Some(made));
 }
