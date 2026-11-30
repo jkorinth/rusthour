@@ -66,7 +66,7 @@ struct CompareArgs {
 struct RunArgs {
     /// Scenario file (TOML): map, vehicles, duration, seeds, mixes,
     /// tuning and edits. Options given as well override its values;
-    /// `--steps` overrides its duration, `--seed` its seeds, and
+    /// `--steps` or `--duration` overrides its duration, `--seed` its seeds, and
     /// `--patch` files apply after its edits.
     #[arg(long, value_name = "FILE")]
     scenario: Option<PathBuf>,
@@ -82,6 +82,10 @@ struct RunArgs {
     /// duration [default: 100 s of simulated time, 1000 steps of 100 ms].
     #[arg(long)]
     steps: Option<u64>,
+    /// Simulated time to run, e.g. `10min`, `1h30min` or `100s`;
+    /// overrides the scenario's duration.
+    #[arg(long, value_name = "TIME", conflicts_with = "steps")]
+    duration: Option<String>,
     /// Timestep length in milliseconds, 1 to 1000; the driver model is
     /// tuned for 100 [default: 100].
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1000))]
@@ -169,6 +173,7 @@ fn run(args: RunArgs) {
         seed,
         seeds,
         steps,
+        duration,
         dt_ms,
         vehicles,
         map,
@@ -208,6 +213,7 @@ fn run(args: RunArgs) {
         patch,
     }
     .apply(&mut scenario);
+    scenario.duration = duration.unwrap_or(scenario.duration);
     if let Some(steps) = steps {
         let ms = steps.saturating_mul(u64::from(scenario.dt_ms));
         scenario.duration = rusthour_api::format_duration(ms);

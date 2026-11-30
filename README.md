@@ -90,8 +90,9 @@ does the same.
 
 A scenario file holds a run's settings, so a study can be repeated and
 shared. `rusthour run --scenario study.toml` runs it; options given as well
-override its values (`--steps` its duration, `--seed` its seeds, and
-`--patch` files apply after its edits). Paths are relative to the file.
+override its values (`--steps` or `--duration 10min` its duration, `--seed`
+its seeds, and `--patch` files apply after its edits). Paths are relative to
+the file.
 
 ```toml
 format = 1
@@ -167,7 +168,8 @@ instead of standard output. Seeds run in parallel with M7.1.
 `rusthour compare base.json roundabout.json` compares two multi-seed
 results (A and B). It first checks that they ran on the same map (before
 edits), the same seeds, the same duration and the same vehicle count; if
-not, it warns.
+not, it warns. It also warns below 5 seeds on either side: the intervals are
+then wide, and the effect sizes unreliable.
 
 For throughput, stuck removals, mean travel time, mean delay and
 vehicle-hours it prints:

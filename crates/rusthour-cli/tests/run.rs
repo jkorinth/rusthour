@@ -347,6 +347,23 @@ fn a_scenario_file_runs_like_its_flags_and_flags_override_it() {
     );
     assert_eq!(c["scenario"]["seeds"], serde_json::json!([8]));
     assert_ne!(c["state_hash"], a["state_hash"]);
+
+    // `--duration` overrides the scenario's duration, as `--steps` does.
+    let timed = run(&["--scenario", s, "--duration", "5s"]);
+    assert_eq!(
+        (
+            timed["tick"].as_u64(),
+            timed["scenario"]["duration"].as_str()
+        ),
+        (Some(50), Some("5s"))
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_rusthour"))
+        .args(["run", "--scenario", s, "--duration", "soon"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("“soon” is not a duration"), "{err}");
     std::fs::remove_dir_all(dir).ok();
 }
 

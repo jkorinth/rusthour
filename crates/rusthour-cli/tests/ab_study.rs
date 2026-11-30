@@ -167,11 +167,18 @@ fn a_roundabout_patch_runs_and_compares_end_to_end() {
     assert_eq!(edited[0]["junction"]["node"], 1004);
     let vehicles = &edited[0]["vehicles"];
     for side in ["a", "b"] {
-        assert!(vehicles[side]["mean"].as_f64().unwrap() > 50.0, "{vehicles}");
+        assert!(
+            vehicles[side]["mean"].as_f64().unwrap() > 50.0,
+            "{vehicles}"
+        );
     }
     let only = |side: &str| j["junctions"][side].as_array().unwrap().clone();
     assert!(only("only_in_a").iter().any(|k| k["key"]["node"] == 1004));
-    assert!(only("only_in_b").iter().any(|k| k["key"]["edit"] == "roundabout-1"));
+    assert!(
+        only("only_in_b")
+            .iter()
+            .any(|k| k["key"]["edit"] == "roundabout-1")
+    );
     // Sane verdict: at this light load, a roundabout's entries wait less
     // than a red light does.
     let per = &edited[0]["delay_per_vehicle_s"];
