@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use clap::{Args, CommandFactory as _, Parser, Subcommand, error::ErrorKind};
 use rusthour_api::{
-    Config, DriverMix, FleetMix, InProcess, MapRef, Network, Patch, Refs, Scenario, ScenarioMap,
-    Seeds, Simulation,
+    Config, DriverMix, FleetMix, InProcess, MapRef, Network, Patch, PatchWarning, Refs, Scenario,
+    ScenarioMap, Seeds, Simulation,
 };
 use rusthour_import::rhnet::Metadata;
 
@@ -35,10 +35,11 @@ enum Command {
     Run(RunArgs),
     /// Compare two multi-seed results of `run`, A and B.
     ///
-    /// For throughput, stuck removals, travel time and delay it gives each side's mean with its 95% confidence
-    /// interval, the difference B − A with its interval (paired by seed if
-    /// both ran the same seeds, else Welch's t test), Hedges' g and a
-    /// verdict. With per-run metrics (`run --metrics`) it also compares the
+    /// For throughput, stuck removals, travel time and delay it gives each
+    /// side's mean with its 95% confidence interval, the difference B − A
+    /// with its interval (paired by seed if both ran the same seeds, else
+    /// Welch's t test), Hedges' g and a verdict. It lists both sides' edits.
+    /// With per-run metrics (`run --metrics`) it also compares the
     /// edited junctions, roads (by flow) and junctions (by approach delay),
     /// matched by stable key.
     Compare(CompareArgs),
@@ -267,6 +268,9 @@ fn run(args: RunArgs) {
         .unwrap_or_else(|e| fail(&format!("could not echo the scenario: {e}")));
     result["map_hash"] = map.map_hash.into();
     result["network_hash"] = map.network_hash.into();
+    if let Some(cut_off) = map.cut_off {
+        result["cut_off"] = cut_off;
+    }
     emit(&result, out);
 }
 
@@ -360,6 +364,8 @@ struct Prepared {
     /// Hashes of the map before and after its edits.
     map_hash: Option<String>,
     network_hash: Option<String>,
+    /// `{ "edits", "roads" }` if closures cut roads off, for `compare`.
+    cut_off: Option<serde_json::Value>,
 }
 
 impl Prepared {
@@ -385,6 +391,7 @@ fn prepare(scenario: &mut Scenario) -> Prepared {
             network: None,
             map_hash: None,
             network_hash: None,
+            cut_off: None,
         };
     };
     let (meta, network) = load(&map.path).unwrap_or_else(|msg| fail(&msg));
@@ -399,7 +406,7 @@ fn prepare(scenario: &mut Scenario) -> Prepared {
         .into_iter()
         .collect();
     patches.extend(scenario.patches.iter().map(|p| read_patch(p)));
-    let (network, refs) = patched(network, &meta, &patches);
+    let (network, refs, cut_off) = patched(network, &meta, &patches);
     let hash = fnv1a(&rusthour_import::rhnet::encode(&meta, &network));
     scenario.edits = patches.into_iter().flat_map(|p| p.edits).collect();
     scenario.patches.clear();
@@ -407,6 +414,7 @@ fn prepare(scenario: &mut Scenario) -> Prepared {
         network: Some((network, refs)),
         map_hash: Some(format!("{map_hash:016x}")),
         network_hash: Some(format!("{hash:016x}")),
+        cut_off,
     }
 }
 
@@ -485,11 +493,16 @@ fn read_patch(path: &Path) -> Patch {
     parsed.unwrap_or_else(|e| fail(&format!("{} is not a usable patch: {e}", path.display())))
 }
 
-/// `network` with `patches` applied, and its keys. Prints warnings; exits
-/// with 2, listing every failure, if a target doesn't resolve.
-fn patched(network: Network, meta: &Metadata, patches: &[Patch]) -> (Network, Option<Refs>) {
+/// `network` with `patches` applied, its keys, and what closures cut off.
+/// Prints warnings; exits with 2, listing every failure, if a target
+/// doesn't resolve.
+fn patched(
+    network: Network,
+    meta: &Metadata,
+    patches: &[Patch],
+) -> (Network, Option<Refs>, Option<serde_json::Value>) {
     if patches.is_empty() {
-        return (network, None);
+        return (network, None, None);
     }
     let map = MapRef {
         area: meta.area.clone(),
@@ -497,10 +510,14 @@ fn patched(network: Network, meta: &Metadata, patches: &[Patch]) -> (Network, Op
     };
     match rusthour_api::apply(&network, &map, patches) {
         Ok((network, refs, warnings)) => {
+            let mut cut_off = None;
             for w in warnings {
                 eprintln!("warning: {w}");
+                if let PatchWarning::CutOff { edits, count, .. } = w {
+                    cut_off = Some(serde_json::json!({ "edits": edits, "roads": count }));
+                }
             }
-            (network, Some(refs))
+            (network, Some(refs), cut_off)
         }
         Err(errors) => {
             for e in errors {

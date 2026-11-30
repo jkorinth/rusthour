@@ -240,6 +240,10 @@ fn patches_apply_with_warnings_and_unresolved_targets_exit_2() {
         err.contains("warning: closing roads (`close-ring`) cuts off"),
         "{err}"
     );
+    // compare reads it from the result (M5 trial, finding 3).
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["cut_off"]["edits"], serde_json::json!(["close-ring"]));
+    assert!(result["cut_off"]["roads"].as_u64() > Some(0), "{result}");
 
     let gone = patch(
         "gone.toml",

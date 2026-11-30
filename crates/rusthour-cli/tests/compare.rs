@@ -339,3 +339,58 @@ fn fixed_quantities_get_no_effect_size_and_vehicle_hours_no_verdict() {
         Some(2)
     );
 }
+
+#[test]
+fn the_header_shows_both_durations_and_no_minus_zero() {
+    let dir = Dir::new("header");
+    let a = result(&SEEDS, |_| 0.0, &[], &[], &json!([]));
+    let mut b = result(&SEEDS, |_| 0.0, &[], &[], &json!([]));
+    b["scenario"]["duration"] = json!("6min");
+    for run in b["runs"].as_array_mut().unwrap() {
+        let t = run["throughput_per_h"].as_f64().unwrap();
+        run["throughput_per_h"] = json!(t - 0.3);
+    }
+    let (a, b) = (dir.write("a.json", &a), dir.write("b.json", &b));
+    let text = String::from_utf8_lossy(&compare(&[&a, &b]).stdout).into_owned();
+    assert!(text.contains("A 1h, B 6min;"), "{text}");
+    for minus_zero in ["-0 ", "-0)", "(-0 "] {
+        assert!(!text.contains(minus_zero), "{minus_zero:?} in {text}");
+    }
+}
+
+#[test]
+fn every_edit_is_listed_and_a_cut_off_warns() {
+    let dir = Dir::new("edits");
+    let road = json!({ "way": 7, "from_node": 1, "to_node": 2 });
+    let edits = json!([
+        { "kind": "speed_limit", "id": "speed-1", "road": road, "kmh": 50.0 },
+        { "kind": "close", "id": "close-1", "road": road },
+        { "kind": "lanes", "id": "lanes-1", "road": road, "lanes": 2 },
+        { "kind": "junction_control", "id": "stop-1", "junction": { "node": 5 }, "control": "stop" },
+    ]);
+    let a = result(&SEEDS, |_| 0.0, &[], &[], &json!([]));
+    let mut b = result(&SEEDS, |_| 0.0, &[], &[], &edits);
+    b["cut_off"] = json!({ "edits": ["close-1"], "roads": 58 });
+    let (a, b) = (dir.write("a.json", &a), dir.write("b.json", &b));
+    let out = compare(&[&a, &b]);
+    let (text, err) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(text.contains("Edits in A: none"), "{text}");
+    for line in [
+        "speed-1: speed limit 50 km/h on road way 7 from 1 to 2",
+        "close-1: closes road way 7 from 1 to 2",
+        "lanes-1: 2 lanes on road way 7 from 1 to 2",
+        "stop-1: stop at junction node 5",
+    ] {
+        assert!(text.contains(line), "{line:?} in {text}");
+    }
+    assert!(
+        err.contains("warning: B cuts off 58 roads") && err.contains("different trips"),
+        "{err}"
+    );
+    let j = compare_json(&[&a, &b]);
+    assert_eq!(j["edits"]["b"].as_array().unwrap().len(), 4, "{j}");
+    assert!(j["warnings"][0].as_str().unwrap().contains("cuts off"), "{j}");
+}
