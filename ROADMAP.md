@@ -232,7 +232,7 @@ extend them.
 | M5.10 | Core step performance: `step_multilane/5000` is about 1.15 ms on the 2-core dev container (routing about 8% of it); profile the vehicle update, lane changes and lane-queue access, and reach ≤ 0.7 ms or re-set the target with evidence; multi-seed `compare` runs are where step cost starts to matter (M4 architect review); target re-set: 0.7 ms not reached, instructions per step 6.38 M → 5.16 M (−19%), new target ≤ 5.2 M, evidence and the next levers in the ADR-0004 addendum M5.10 | done | perf/M5.10-step |
 | M5.11 | M5 user trial (docs/trials/M5.md) | done | docs/M5.11-trial |
 | M5.13 | M5 trial fixes (CLI, compare, patches, docs): findings 1–3, 5–8, 10–12, 16, 17 and 20 of docs/trials/M5.md | done | fix/M5.13-trial-cli |
-| M5.14 | Viewer polish from the M5 trial: findings 4, 9, 13, 14, 15 and 19 of docs/trials/M5.md, and finding 5 (a patch saved with edits that failed on another map is stamped with the loaded map; the stamp is decided in the viewer) | todo | |
+| M5.14 | Viewer polish from the M5 trial: findings 4, 9, 13, 14, 15 and 19 of docs/trials/M5.md, and finding 5 (a patch saved with edits that failed on another map is stamped with the loaded map; the stamp is decided in the viewer) | claimed | fix/M5.14-viewer-polish |
 
 **Acceptance:** a user can replace an intersection with a roundabout in the
 viewer, save it, and get a statistical before/after report from the CLI.
