@@ -373,13 +373,19 @@ impl Inspector {
                     if ui.button(arrow).on_hover_text(tip).clicked() {
                         self.collapsed = !self.collapsed;
                     }
-                    ui.strong(&title);
+                    // Long junction names wrap, beside room for the buttons.
+                    let vehicle = matches!(selected, Selection::Vehicle(_));
+                    let buttons = if vehicle { 90.0 } else { 30.0 };
+                    ui.scope(|ui| {
+                        ui.set_max_width(ui.available_width() - buttons);
+                        ui.add(egui::Label::new(egui::RichText::new(&title).strong()).wrap());
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         close = ui
                             .button("✕")
                             .on_hover_text("Clear the selection (Esc)")
                             .clicked();
-                        if matches!(selected, Selection::Vehicle(_)) && self.gone.is_none() {
+                        if vehicle && self.gone.is_none() {
                             let follow = ui
                                 .selectable_label(self.following, "Follow")
                                 .on_hover_text("Keep the camera on this vehicle (C)");
