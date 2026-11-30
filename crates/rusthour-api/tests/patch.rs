@@ -135,10 +135,12 @@ fn edit() -> impl Strategy<Value = Edit> {
         ("[a-z0-9-]{1,12}", any::<u16>()).prop_map(|(edit, n)| NodeRef::Created { edit, n }),
     ];
     prop_oneof![
-        (id, node, control.clone()).prop_map(|(id, junction, control)| Edit::JunctionControl {
-            id,
-            junction,
-            control
+        (id, node.clone(), control.clone()).prop_map(|(id, junction, control)| {
+            Edit::JunctionControl {
+                id,
+                junction,
+                control,
+            }
         }),
         (id, road_ref(), control).prop_map(|(id, road, control)| Edit::ArmControl {
             id,
@@ -158,6 +160,20 @@ fn edit() -> impl Strategy<Value = Edit> {
         }),
         (id, road_ref()).prop_map(|(id, road)| Edit::Close { id, road }),
         (id, road_ref()).prop_map(|(id, road)| Edit::Reopen { id, road }),
+        (
+            id,
+            node.clone(),
+            prop::collection::vec(road_ref(), 0..5),
+            proptest::option::of(-1e300..1e300),
+            proptest::option::of(any::<u8>()),
+        )
+            .prop_map(|(id, junction, arms, radius_m, lanes)| Edit::Roundabout {
+                id,
+                junction,
+                arms,
+                radius_m,
+                lanes,
+            }),
     ]
 }
 
@@ -515,4 +531,328 @@ fn a_map_with_a_duplicate_key_cannot_be_patched_or_loaded() {
         )]
     ));
     assert!(InProcess::with_network(Config::default(), 1, net).is_err());
+}
+
+/// The keys of every road at grid node `node`, as a roundabout edit records
+/// them.
+fn arms(net: &Network, node: usize) -> Vec<RoadRef> {
+    let node = NodeId(u32::try_from(node).unwrap());
+    let mut arms: Vec<RoadRef> = (0..net.roads.len())
+        .filter(|&r| net.roads[r].from_node == node || net.roads[r].to_node == node)
+        .map(|r| key(net, r))
+        .collect();
+    arms.sort_unstable();
+    arms
+}
+
+/// Grid(3)'s centre crossing, node 4 at (200, 200), as a roundabout.
+fn roundabout(net: &Network) -> Edit {
+    Edit::Roundabout {
+        id: "roundabout-1".into(),
+        junction: NodeRef::Osm { node: osm_node(4) },
+        arms: arms(net, 4),
+        radius_m: None,
+        lanes: None,
+    }
+}
+
+/// The roads a road leads to, by the network's connections.
+fn next(net: &Network, road: RoadId) -> impl Iterator<Item = RoadId> + '_ {
+    (net.connections.iter())
+        .filter(move |c| c.from_road == road)
+        .map(|c| c.to_road)
+}
+
+#[test]
+fn a_cross_converted_to_a_roundabout_keeps_every_movement() {
+    let net = grid(3);
+    let (out, refs, warnings) =
+        apply(&net, &MapRef::default(), &patch(vec![roundabout(&net)])).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // Untouched and re-attached roads keep their place and key; the old node
+    // is gone, four ring nodes and four ring roads are appended.
+    assert_eq!((out.nodes.len(), out.roads.len()), (9 - 1 + 4, 24 + 4));
+    for r in 0..24 {
+        assert_eq!(
+            refs.road_ref(RoadId(u32::try_from(r).unwrap())),
+            Some(&key(&net, r))
+        );
+    }
+    let ring: Vec<RoadId> = (0..4)
+        .map(|n| {
+            refs.road(&RoadRef::Created {
+                edit: "roundabout-1".into(),
+                n,
+            })
+            .unwrap()
+        })
+        .collect();
+    assert_eq!(ring, (24..28).map(RoadId).collect::<Vec<_>>());
+    // Every movement the crossing had, U-turns aside, is a route through the
+    // ring now.
+    let through: Vec<_> = (net.connections.iter())
+        .filter(|c| net.roads[c.from_road.0 as usize].to_node == NodeId(4))
+        .collect();
+    assert_eq!(through.len(), 12);
+    for c in through {
+        let mut seen = vec![c.from_road];
+        let mut i = 0;
+        while i < seen.len() && !seen.contains(&c.to_road) {
+            let here = seen[i];
+            if here == c.from_road || ring.contains(&here) {
+                seen.extend(
+                    next(&out, here)
+                        .filter(|r| !seen.contains(r))
+                        .collect::<Vec<_>>(),
+                );
+            }
+            i += 1;
+        }
+        assert!(seen.contains(&c.to_road), "no way from {c:?}");
+    }
+    // The simulation takes it: validation, routing and lane sets.
+    let config = Config {
+        target_vehicles: 60,
+        ..Config::default()
+    };
+    let mut sim = InProcess::with_network(config, 7, out).unwrap();
+    sim.step(3000);
+    assert!(sim.status().arrived > 0, "{:?}", sim.status());
+}
+
+#[test]
+fn the_ring_runs_counter_clockwise_on_a_circle_and_entries_give_way() {
+    let net = grid(3);
+    let (out, refs, _) = apply(&net, &MapRef::default(), &patch(vec![roundabout(&net)])).unwrap();
+    let centre = Point { x: 200.0, y: 200.0 };
+    let radius = |p: Point| ((p.x - centre.x).powi(2) + (p.y - centre.y).powi(2)).sqrt();
+    let length = |r: &Road| {
+        r.geometry
+            .windows(2)
+            .map(|w| ((w[1].x - w[0].x).powi(2) + (w[1].y - w[0].y).powi(2)).sqrt())
+            .sum::<f64>()
+    };
+    let ring_node = |n| {
+        refs.node(&NodeRef::Created {
+            edit: "roundabout-1".into(),
+            n,
+        })
+        .unwrap()
+    };
+    for n in 0..4u16 {
+        let road = &out.roads[refs
+            .road(&RoadRef::Created {
+                edit: "roundabout-1".into(),
+                n,
+            })
+            .unwrap()
+            .0 as usize];
+        assert!(road.roundabout && road.lanes == 1 && road.end_control == EndControl::None);
+        assert_eq!(
+            (road.from_node, road.to_node),
+            (ring_node(n), ring_node((n + 1) % 4))
+        );
+        // A quarter circle of the default radius (13 m), drawn as a polyline
+        // on the circle, counter-clockwise.
+        assert!(
+            road.geometry
+                .iter()
+                .all(|&p| (radius(p) - 13.0).abs() < 1e-9)
+        );
+        assert!((length(road) / (13.0 * std::f64::consts::FRAC_PI_2) - 1.0).abs() < 0.02);
+        let (a, b) = (road.geometry[0], road.geometry[1]);
+        assert!((a.x - centre.x) * (b.y - centre.y) - (a.y - centre.y) * (b.x - centre.x) > 0.0);
+        assert_eq!(out.nodes[road.from_node.0 as usize].position, a);
+    }
+    // Ring node 0 sits at the arm with the lowest road key, way 101 from the
+    // west neighbour; then counter-clockwise: south, east, north.
+    let west = out.nodes[ring_node(0).0 as usize].position;
+    assert!(
+        (west.x - 187.0).abs() < 1e-9 && (west.y - 200.0).abs() < 1e-9,
+        "{west:?}"
+    );
+    assert!(
+        out.nodes[ring_node(1).0 as usize].position.y < 190.0,
+        "south"
+    );
+    // Arms end or start on the ring, 13 m shorter, and entries give way.
+    for (r, before) in net.roads.iter().enumerate() {
+        let after = &out.roads[r];
+        if before.to_node == NodeId(4) {
+            assert_eq!(after.end_control, EndControl::GiveWay);
+            assert!((length(after) - 187.0).abs() < 1e-9);
+            assert!((radius(*after.geometry.last().unwrap()) - 13.0).abs() < 1e-9);
+        } else if before.from_node == NodeId(4) {
+            assert!((length(after) - 187.0).abs() < 1e-9);
+        } else {
+            assert_eq!(after.geometry, before.geometry);
+        }
+    }
+}
+
+#[test]
+fn a_changed_junction_fails_and_names_the_difference() {
+    let net = grid(3);
+    let Edit::Roundabout {
+        id,
+        junction,
+        mut arms,
+        ..
+    } = roundabout(&net)
+    else {
+        unreachable!()
+    };
+    let gone = arms.pop().unwrap();
+    let new = RoadRef::Osm(OsmWayPart {
+        way: 999,
+        from_node: 1,
+        to_node: 2,
+    });
+    arms.push(new.clone());
+    let edit = Edit::Roundabout {
+        id,
+        junction,
+        arms,
+        radius_m: None,
+        lanes: None,
+    };
+    let errors = apply(&net, &MapRef::default(), &patch(vec![edit])).unwrap_err();
+    let [
+        PatchError::ArmsChanged {
+            edit,
+            gone: g,
+            new: n,
+            ..
+        },
+    ] = &errors[..]
+    else {
+        panic!("{errors:?}");
+    };
+    assert_eq!(
+        (edit.as_str(), g, n),
+        ("roundabout-1", &vec![new], &vec![gone])
+    );
+    let text = errors[0].to_string();
+    assert!(text.contains("way 999 from 1 to 2"), "{text}");
+}
+
+#[test]
+fn edits_after_the_conversion_name_it_and_earlier_controls_are_dropped() {
+    let net = grid(3);
+    let into_centre = (0..net.roads.len())
+        .find(|&r| net.roads[r].to_node == NodeId(4))
+        .unwrap();
+    let edits = patch(vec![
+        Edit::JunctionControl {
+            id: "signals".into(),
+            junction: NodeRef::Osm { node: osm_node(4) },
+            control: EndControl::Signals,
+        },
+        Edit::TurnLanes {
+            id: "pocket".into(),
+            road: key(&net, into_centre),
+            turn_lanes: "left|through;right".into(),
+        },
+        roundabout(&net),
+        Edit::JunctionControl {
+            id: "stop".into(),
+            junction: NodeRef::Osm { node: osm_node(4) },
+            control: EndControl::Stop,
+        },
+    ]);
+    let errors = apply(&net, &MapRef::default(), &edits).unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(matches!(
+        &errors[0],
+        PatchError::Unresolved { edit, why: Unresolved::Deleted { by }, .. }
+            if edit == "stop" && by == "roundabout-1"
+    ));
+    assert!(
+        errors[0].to_string().contains("`roundabout-1` removed"),
+        "{}",
+        errors[0]
+    );
+
+    let valid = patch(edits[0].edits[..3].to_vec());
+    let (out, _, warnings) = apply(&net, &MapRef::default(), &valid).unwrap();
+    let road = &out.roads[into_centre];
+    assert_eq!((road.lanes, road.turn_lanes.len()), (2, 0), "plain lanes");
+    let text: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+    assert!(text.iter().any(|w| w.contains("signals")), "{text:?}");
+    assert!(text.iter().any(|w| w.contains("turn lanes")), "{text:?}");
+    assert!(
+        text.iter()
+            .any(|w| w.contains("`roundabout-1` overrides `signals`")),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn arms_too_short_for_the_ring_are_an_error() {
+    let net = grid(3);
+    let Edit::Roundabout {
+        id, junction, arms, ..
+    } = roundabout(&net)
+    else {
+        unreachable!()
+    };
+    let edit = Edit::Roundabout {
+        id,
+        junction,
+        arms,
+        radius_m: Some(195.0),
+        lanes: None,
+    };
+    let errors = apply(&net, &MapRef::default(), &patch(vec![edit])).unwrap_err();
+    let text = errors[0].to_string();
+    assert!(
+        text.contains("`roundabout-1`") && text.contains("radius"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_converted_junction_keeps_traffic_moving() {
+    let net = grid(3);
+    let (out, refs, _) = apply(&net, &MapRef::default(), &patch(vec![roundabout(&net)])).unwrap();
+    let ring: Vec<RoadId> = (0..4)
+        .map(|n| {
+            refs.road(&RoadRef::Created {
+                edit: "roundabout-1".into(),
+                n,
+            })
+            .unwrap()
+        })
+        .collect();
+    let config = Config {
+        target_vehicles: 120,
+        ..Config::default()
+    };
+    let mut sim = InProcess::with_network(config, 3, out).unwrap();
+    let mut snap = VehicleSnapshot::default();
+    let mut standing: std::collections::HashMap<_, u32> = std::collections::HashMap::new();
+    let (mut circulated, mut arrived) = (0, 0);
+    for second in 1..=1200u32 {
+        sim.step(10);
+        sim.snapshot_into(&mut snap);
+        let mut still = std::collections::HashMap::new();
+        for i in 0..snap.len() {
+            if ring.contains(&snap.road[i]) {
+                circulated += 1;
+                if snap.speed_mps[i] < 0.1 {
+                    let s = standing.get(&snap.id[i]).copied().unwrap_or(0) + 1;
+                    assert!(s < 20, "a ring vehicle stood 20 s at {second} s");
+                    still.insert(snap.id[i], s);
+                }
+            }
+        }
+        standing = still;
+        if second % 60 == 0 {
+            let now = sim.status().arrived;
+            assert!(now > arrived, "no arrival in the minute up to {second} s");
+            arrived = now;
+        }
+    }
+    assert!(circulated > 1000, "{circulated}");
+    assert_eq!(sim.status().removed_stuck, 0);
 }
