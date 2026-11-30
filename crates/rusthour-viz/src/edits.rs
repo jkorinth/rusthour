@@ -15,6 +15,8 @@ pub struct Edits {
     base: Network,
     map: MapRef,
     pub list: Vec<Edit>,
+    /// The list before each change, for "Undo".
+    history: Vec<Vec<Edit>>,
     /// Why `list` doesn't run; empty when it does.
     pub errors: Vec<PatchError>,
     /// What the running edits did that the user may not expect, as text
@@ -34,6 +36,7 @@ impl Edits {
             base,
             map,
             list: Vec::new(),
+            history: Vec::new(),
             errors: Vec::new(),
             warnings: Vec::new(),
             marked: (Vec::new(), Vec::new()),
@@ -109,6 +112,23 @@ impl Edits {
         at.sort_unstable();
         at.dedup();
         at
+    }
+
+    /// Keeps the list as it is for [`Self::undo`], before a change.
+    pub fn keep_for_undo(&mut self) {
+        self.history.push(self.list.clone());
+    }
+
+    /// Whether there is a change to undo.
+    pub fn can_undo(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    /// Puts the list back as it was before the last change.
+    pub fn undo(&mut self) {
+        if let Some(list) = self.history.pop() {
+            self.list = list;
+        }
     }
 
     /// Takes the failing edits out of the list.

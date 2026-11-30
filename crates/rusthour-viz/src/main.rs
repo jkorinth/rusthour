@@ -248,6 +248,7 @@ impl Viewer {
                 }
             }
         }
+        self.edits.keep_for_undo();
         self.edits.list = patches.iter().flat_map(|p| p.edits.clone()).collect();
         self.inspect.editing = true;
         // As loaded, so a patch made on another map says so.
@@ -303,6 +304,7 @@ impl Viewer {
 
     /// Adds `edit` and restarts with it.
     fn push_edit(&mut self, edit: rusthour_api::Edit) {
+        self.edits.keep_for_undo();
         self.edits.list.push(edit);
         self.rerun(None);
     }
@@ -311,9 +313,15 @@ impl Viewer {
     fn on_list(&mut self, action: edit_ui::ListAction) {
         use edit_ui::ListAction;
         match action {
-            ListAction::Undo => drop(self.edits.list.pop()),
-            ListAction::Remove(i) => drop(self.edits.list.remove(i)),
-            ListAction::DropFailing => self.edits.drop_failing(),
+            ListAction::Undo => self.edits.undo(),
+            ListAction::Remove(i) => {
+                self.edits.keep_for_undo();
+                self.edits.list.remove(i);
+            }
+            ListAction::DropFailing => {
+                self.edits.keep_for_undo();
+                self.edits.drop_failing();
+            }
             ListAction::Save => return self.save(),
             ListAction::Open => {
                 #[cfg(target_arch = "wasm32")]
@@ -388,6 +396,12 @@ impl Viewer {
             }
         }
     }
+}
+
+/// The viewer's changes to egui's style, in both themes.
+fn style(ctx: &egui::Context) {
+    // At egui's 0.5, an off "Undo" looked like an on one (M5 trial).
+    ctx.all_styles_mut(|s| s.visuals.disabled_alpha = 0.3);
 }
 
 /// Seconds since 1970 (UTC), for the name of a saved patch.
@@ -1138,7 +1152,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Rust Hour",
         eframe::NativeOptions::default(),
-        Box::new(|_cc| Ok(Box::new(App::new(state, Box::new(load), road, patches)))),
+        Box::new(|cc| {
+            style(&cc.egui_ctx);
+            Ok(Box::new(App::new(state, Box::new(load), road, patches)))
+        }),
     )
 }
 
@@ -1168,7 +1185,8 @@ fn main() {
                 eframe::WebOptions::default(),
                 // `move`: `load` is `Copy`, so without it the closure would only
                 // borrow it, and the web runner needs `'static`.
-                Box::new(move |_cc| {
+                Box::new(move |cc| {
+                    style(&cc.egui_ctx);
                     Ok(Box::new(App::new(state, Box::new(load), road, Vec::new())))
                 }),
             )
@@ -1399,6 +1417,10 @@ mod tests {
         assert_eq!(ids, ["slow"]);
         assert!(v.edits.errors.is_empty());
         assert_ne!(v.traffic.network(), &base, "the rest runs");
+        // A drop can be undone, and done again.
+        v.on_list(edit_ui::ListAction::Undo);
+        assert_eq!((v.edits.list.len(), v.edits.failing()), (2, vec![1]));
+        v.on_list(edit_ui::ListAction::DropFailing);
         // An unreadable file loads nothing and says so.
         v.load_patches(&[("bad.toml".into(), Ok("[[edit]]\nkind = 3".into()))]);
         assert_eq!(v.edits.list.len(), 1);
