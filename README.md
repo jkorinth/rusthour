@@ -78,6 +78,14 @@ is 75% cars and 25% trucks. The output echoes both mixes as `drivers` and
 `fleet`, normalised to sum to 1. The same seed gives the same trips with any
 mix; only who drives them changes.
 
+`--metrics` adds `metrics`: trip means for `arrived` and `removed` trips
+(travel time, free-flow time, delay, stops, distance), `network` totals
+(throughput per hour, vehicle-hours, vehicle-km), and per road (entries,
+exits, flow per hour, mean speed, mean and max queue, vehicle-hours) and
+per junction movement (passages, mean approach delay), each with its OSM
+key. ADR-0010 defines them. `metrics = true` in a scenario file (below)
+does the same.
+
 ### Scenario files
 
 A scenario file holds a run's settings, so a study can be repeated and
