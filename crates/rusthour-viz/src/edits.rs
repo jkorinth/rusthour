@@ -48,9 +48,28 @@ impl Edits {
         }
     }
 
-    /// The list as a patch file, as `rusthour run --patch` reads it.
-    pub fn to_toml(&self) -> String {
-        toml::to_string(&self.patch()).expect("patches serialize")
+    /// The list as a patch file, as `rusthour run --patch` reads it, each
+    /// edit under a comment naming its streets on `network` (the running
+    /// one). Refused while edits fail: they may come from another map, and
+    /// the file would say they were made on this one.
+    pub fn to_toml(&self, network: &Network) -> Result<String, String> {
+        if !self.errors.is_empty() {
+            return Err("Fix or drop the failing edits before saving.".to_owned());
+        }
+        let text = toml::to_string(&self.patch()).expect("patches serialize");
+        let mut comments = (self.list.iter()).map(|e| describe(e, network, &self.refs));
+        let mut out = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            if line == "[[edit]]\n"
+                && let Some(c) = comments.next()
+            {
+                out.push_str("# ");
+                out.push_str(&c);
+                out.push('\n');
+            }
+            out.push_str(line);
+        }
+        Ok(out)
     }
 
     /// Applies `patches` to the map, or says which edits fail.
@@ -375,7 +394,7 @@ mod tests {
         e.list.push(speed(&e, 3, 30.0));
         e.list.push(roundabout(&e, 7));
         let shown = run(&mut e);
-        let text = e.to_toml();
+        let text = e.to_toml(&shown).unwrap();
         // As `rusthour run --patch` reads it.
         let patch: Patch = toml::from_str(&text).unwrap();
         assert_eq!(patch, e.patch());
@@ -470,6 +489,37 @@ mod tests {
         let text: String = warning.iter().map(|(t, _)| t.as_str()).collect();
         assert!(text.contains("speed limit of Hauptstraße"), "{text}");
         assert!(warning.contains(&(key, true)), "{warning:?}");
+    }
+
+    #[test]
+    fn a_saved_patch_names_the_streets_of_each_edit_in_a_comment() {
+        let mut net = crate::demo::map().network;
+        net.roads[3].name = Some("Hauptstraße".into());
+        let mut e = Edits::new(net, edits().map);
+        e.list.push(speed(&e, 3, 30.0));
+        e.list.push(speed(&e, 4, 20.0));
+        let net = run(&mut e);
+        let text = e.to_toml(&net).unwrap();
+        let at = text.find("# speed-1: 30 km/h on Hauptstraße\n[[edit]]\n");
+        let second = text.find("# speed-2: 20 km/h on road ");
+        assert!(at.is_some() && second > at, "{text}");
+        assert_eq!(toml::from_str::<Patch>(&text).unwrap(), e.patch());
+    }
+
+    #[test]
+    fn regression_m5_14_failing_edits_are_not_saved_as_made_on_this_map() {
+        let mut e = edits();
+        e.list.push(Edit::Close {
+            id: "close-1".into(),
+            road: RoadRef::Osm(rusthour_api::OsmWayPart {
+                way: 1,
+                from_node: 2,
+                to_node: 3,
+            }),
+        });
+        e.errors = e.apply(&[e.patch()]).unwrap_err();
+        let why = e.to_toml(&crate::demo::map().network).unwrap_err();
+        assert!(why.contains("drop the failing edits"), "{why}");
     }
 
     #[test]
