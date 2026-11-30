@@ -101,6 +101,87 @@ impl Summary {
     }
 }
 
+/// The difference of two samples' means, `b − a`, with its 95% confidence
+/// interval: paired by index if `paired`, else by Welch's t test.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Diff {
+    /// Mean of `b` minus mean of `a`.
+    pub mean: f64,
+    /// Its 95% confidence interval.
+    pub ci95: [f64; 2],
+}
+
+impl Diff {
+    /// Paired: the confidence interval of the mean of `b[i] − a[i]`; `None`
+    /// below two pairs. `a` and `b` have the same length.
+    #[must_use]
+    pub fn paired(a: &[f64], b: &[f64]) -> Option<Self> {
+        assert_eq!(a.len(), b.len(), "pairs");
+        let d: Vec<f64> = a.iter().zip(b).map(|(a, b)| b - a).collect();
+        let s = Summary::of(&d);
+        Some(Self {
+            mean: s.mean?,
+            ci95: s.ci95?,
+        })
+    }
+
+    /// Welch's t test: unequal variances, Welch–Satterthwaite degrees of
+    /// freedom; `None` unless both have two values.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // seed counts stay far below 2^52
+    pub fn welch(a: &[f64], b: &[f64]) -> Option<Self> {
+        let (sa, sb) = (Summary::of(a), Summary::of(b));
+        let va = sa.sd? * sa.sd? / a.len() as f64;
+        let vb = sb.sd? * sb.sd? / b.len() as f64;
+        let mean = sb.mean? - sa.mean?;
+        let se2 = va + vb;
+        if se2 == 0.0 {
+            return Some(Self {
+                mean,
+                ci95: [mean, mean],
+            });
+        }
+        let df = se2 * se2 / (va * va / (a.len() - 1) as f64 + vb * vb / (b.len() - 1) as f64);
+        let half = t975(df) * se2.sqrt();
+        Some(Self {
+            mean,
+            ci95: [mean - half, mean + half],
+        })
+    }
+
+    /// Whether the interval excludes zero: a difference at the 5% level.
+    #[must_use]
+    pub fn significant(&self) -> bool {
+        self.ci95[0] > 0.0 || self.ci95[1] < 0.0
+    }
+}
+
+/// Hedges' g of `b` against `a`: the difference of the means over the
+/// pooled standard deviation, corrected for small samples. `None` below
+/// two values each or without any spread.
+#[must_use]
+#[allow(clippy::cast_precision_loss)] // seed counts stay far below 2^52
+pub fn hedges_g(a: &[f64], b: &[f64]) -> Option<f64> {
+    let (sa, sb) = (Summary::of(a), Summary::of(b));
+    let (na, nb) = (a.len() as f64, b.len() as f64);
+    let pooled =
+        (((na - 1.0) * sa.sd?.powi(2) + (nb - 1.0) * sb.sd?.powi(2)) / (na + nb - 2.0)).sqrt();
+    let j = 1.0 - 3.0 / (4.0 * (na + nb) - 9.0);
+    let diff = sb.mean? - sa.mean?;
+    (pooled > 0.0).then(|| diff / pooled * j)
+}
+
+/// Cohen's words for an effect size's magnitude.
+#[must_use]
+pub fn effect_label(g: f64) -> &'static str {
+    match g.abs() {
+        x if x < 0.2 => "negligible",
+        x if x < 0.5 => "small",
+        x if x < 0.8 => "medium",
+        _ => "large",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,5 +233,31 @@ mod tests {
             }
         );
         assert_eq!(Summary::of(&[]).mean, None);
+    }
+
+    #[test]
+    fn paired_and_welch_differences_of_known_samples() {
+        // Reference values from scipy.stats.
+        let a = [10.0, 12.0, 11.0, 13.0, 14.0];
+        let b = [12.0, 15.0, 12.0, 15.0, 16.0];
+        let paired = Diff::paired(&a, &b).unwrap();
+        assert!(close(paired.mean, 2.0, 1e-12));
+        let [lo, hi] = paired.ci95;
+        assert!(close(lo, 1.1220, 1e-3) && close(hi, 2.8780, 1e-3));
+        assert!(paired.significant());
+
+        let b = [15.0, 13.0, 18.0, 16.0, 17.0, 19.0];
+        let welch = Diff::welch(&a, &b).unwrap();
+        assert!(close(welch.mean, 4.3333, 1e-4));
+        let [lo, hi] = welch.ci95;
+        assert!(close(lo, 1.7718, 0.01) && close(hi, 6.8949, 0.01));
+        let g = hedges_g(&a, &b).unwrap();
+        assert!(close(g, 2.0587, 1e-3), "{g}");
+        assert_eq!(effect_label(g), "large");
+
+        let same = Diff::paired(&a, &a).unwrap();
+        assert_eq!((same.mean, same.significant()), (0.0, false));
+        assert_eq!(hedges_g(&a, &a), Some(0.0));
+        assert!(Diff::welch(&[1.0], &b).is_none());
     }
 }

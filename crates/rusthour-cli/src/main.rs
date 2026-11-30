@@ -1,5 +1,6 @@
 //! `rusthour` — the Rust Hour command line.
 
+mod compare;
 mod stats;
 
 use std::path::{Path, PathBuf};
@@ -32,6 +33,32 @@ enum Command {
     /// hashes of the map before and after its edits (`map_hash`,
     /// `network_hash`).
     Run(RunArgs),
+    /// Compare two multi-seed results of `run`, A and B.
+    ///
+    /// For throughput, stuck removals, travel time, delay and
+    /// vehicle-hours it gives each side's mean with its 95% confidence
+    /// interval, the difference B − A with its interval (paired by seed if
+    /// both ran the same seeds, else Welch's t test), Hedges' g and a
+    /// verdict. With per-run metrics (`run --metrics`) it also compares the
+    /// edited junctions, roads (by flow) and junctions (by approach delay),
+    /// matched by stable key.
+    Compare(CompareArgs),
+}
+
+/// The options of `compare`.
+#[derive(Debug, Args)]
+struct CompareArgs {
+    /// The baseline result, a `run` output with several seeds.
+    a: PathBuf,
+    /// The result to compare with it.
+    b: PathBuf,
+    /// Print JSON instead of the text report.
+    #[arg(long)]
+    json: bool,
+    /// Exit with 3 if B is significantly worse in this value; repeat for
+    /// several.
+    #[arg(long, value_name = "VALUE", value_parser = clap::builder::PossibleValuesParser::new(HEADLINE))]
+    fail_if_worse: Vec<String>,
 }
 
 /// The options of `run`.
@@ -120,6 +147,18 @@ impl Overrides {
 fn main() {
     match Cli::parse().command {
         Command::Run(args) => run(args),
+        Command::Compare(args) => {
+            let (report, worse) = compare::compare(&args.a, &args.b, args.json);
+            print!("{report}");
+            let failed: Vec<_> = (args.fail_if_worse.iter())
+                .filter(|v| worse.contains(&v.as_str()))
+                .collect();
+            if !failed.is_empty() {
+                let labels: Vec<_> = failed.iter().map(|v| compare::label(v)).collect();
+                eprintln!("B is worse in {}", labels.join(", "));
+                std::process::exit(3);
+            }
+        }
     }
 }
 
