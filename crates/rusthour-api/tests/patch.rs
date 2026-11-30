@@ -464,8 +464,12 @@ fn a_closure_that_cuts_off_roads_warns() {
     let out_of_0: Vec<usize> = (0..net.roads.len())
         .filter(|&r| net.roads[r].from_node == NodeId(0))
         .collect();
+    // And one direction in the middle, which cuts nothing off.
+    let middle = (0..net.roads.len())
+        .find(|&r| (net.roads[r].from_node, net.roads[r].to_node) == (NodeId(4), NodeId(5)))
+        .unwrap();
     let edits = patch(
-        (out_of_0.iter())
+        (out_of_0.iter().chain([&middle]))
             .map(|&r| Edit::Close {
                 id: format!("close-{r}"),
                 road: key(&net, r),
@@ -479,6 +483,10 @@ fn a_closure_that_cuts_off_roads_warns() {
     let text = warning.to_string();
     assert!(text.contains("cuts off 2 roads"), "{text}");
     assert!(text.contains("way 100 from 1001 to 1000"), "{text}");
+    for r in &out_of_0 {
+        assert!(text.contains(&format!("`close-{r}`")), "{text}");
+    }
+    assert!(!text.contains(&format!("`close-{middle}`")), "{text}");
 }
 
 #[test]
