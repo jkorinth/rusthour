@@ -3,7 +3,11 @@
 use std::path::{Path, PathBuf};
 
 use clap::{CommandFactory as _, Parser, Subcommand, error::ErrorKind};
-use rusthour_api::{Config, DriverMix, FleetMix, InProcess, MapRef, Network, Patch, Simulation};
+use rusthour_api::{
+    Config, DriverMix, FleetMix, InProcess, MapRef, Network, Patch, Scenario, ScenarioMap, Seeds,
+    Simulation,
+};
+use rusthour_import::rhnet::Metadata;
 
 /// Rust Hour traffic simulator, headless mode.
 #[derive(Debug, Parser)]
@@ -17,22 +21,31 @@ struct Cli {
 enum Command {
     /// Run a simulation for a number of steps and print its status as JSON.
     ///
-    /// `removed_per_arrival` is null when no vehicle arrived.
+    /// `removed_per_arrival` is null when no vehicle arrived. The output
+    /// echoes the scenario as run (`scenario`) and, with a map, a hash of the
+    /// patched network (`network_hash`).
     Run {
-        /// Random seed; the same seed always gives the same result.
-        #[arg(long, default_value_t = 42)]
-        seed: u64,
-        /// Number of fixed timesteps to simulate.
-        #[arg(long, default_value_t = 1000)]
-        steps: u64,
+        /// Scenario file (TOML): map, vehicles, duration, seeds, mixes,
+        /// tuning and edits. Options given as well override its values;
+        /// `--steps` overrides its duration, `--seed` its seeds, and
+        /// `--patch` files apply after its edits.
+        #[arg(long, value_name = "FILE")]
+        scenario: Option<PathBuf>,
+        /// Random seed; the same seed always gives the same result
+        /// [default: 42].
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Number of fixed timesteps to simulate; overrides the scenario's
+        /// duration [default: 100 s of simulated time, 1000 steps of 100 ms].
+        #[arg(long)]
+        steps: Option<u64>,
         /// Timestep length in milliseconds, 1 to 1000; the driver model is
-        /// tuned for 100.
-        #[arg(long, default_value_t = Config::default().dt_ms,
-              value_parser = clap::value_parser!(u32).range(1..=1000))]
-        dt_ms: u32,
-        /// Vehicles to keep on the network (needs --map).
-        #[arg(long, default_value_t = 0)]
-        vehicles: u32,
+        /// tuned for 100 [default: 100].
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        dt_ms: Option<u32>,
+        /// Vehicles to keep on the network (needs --map) [default: 0].
+        #[arg(long)]
+        vehicles: Option<u32>,
         /// Road network to run on, a `.rhnet` file; default is an empty map.
         #[arg(long)]
         map: Option<PathBuf>,
@@ -56,9 +69,37 @@ enum Command {
     },
 }
 
+/// The options that override a scenario's values.
+struct Overrides {
+    seed: Option<u64>,
+    dt_ms: Option<u32>,
+    vehicles: Option<u32>,
+    map: Option<PathBuf>,
+    drivers: Option<DriverMix>,
+    fleet: Option<FleetMix>,
+    patch: Vec<PathBuf>,
+}
+
+impl Overrides {
+    fn apply(self, s: &mut Scenario) {
+        if let Some(seed) = self.seed {
+            s.seeds = Seeds::List(vec![seed]);
+        }
+        s.dt_ms = self.dt_ms.unwrap_or(s.dt_ms);
+        s.vehicles = self.vehicles.unwrap_or(s.vehicles);
+        if let Some(path) = self.map {
+            s.map.get_or_insert_default().path = path;
+        }
+        s.drivers = self.drivers.unwrap_or(s.drivers);
+        s.fleet = self.fleet.unwrap_or(s.fleet);
+        s.patches.extend(self.patch);
+    }
+}
+
 fn main() {
     match Cli::parse().command {
         Command::Run {
+            scenario,
             seed,
             steps,
             dt_ms,
@@ -69,12 +110,14 @@ fn main() {
             fleet,
             patch,
         } => {
+            let mut scenario = scenario.map_or_else(Scenario::default, |path| read_scenario(&path));
             // Not clap's `requires`: its usage line lists every option given,
             // which made `--steps` look required.
-            for (needs_map, option) in
-                [(vehicles > 0, "--vehicles"), (!patch.is_empty(), "--patch")]
-            {
-                if needs_map && map.is_none() {
+            for (needs_map, option) in [
+                (vehicles.is_some_and(|v| v > 0), "--vehicles"),
+                (!patch.is_empty(), "--patch"),
+            ] {
+                if needs_map && map.is_none() && scenario.map.is_none() {
                     let mut cmd = Cli::command();
                     cmd.build();
                     cmd.find_subcommand_mut("run")
@@ -86,24 +129,37 @@ fn main() {
                         .exit();
                 }
             }
-            // Parsing validated both mixes, so they normalise.
-            let drivers = drivers.unwrap_or_default().normalised().expect("validated");
-            let fleet = fleet.unwrap_or_default().normalised().expect("validated");
-            let config = Config {
+            Overrides {
+                seed,
                 dt_ms,
-                target_vehicles: vehicles,
-                profile_mix: drivers.weights().expect("validated"),
-                class_mix: fleet.weights().expect("validated"),
-                ..Config::default()
-            };
-            let mut sim = match map.map(|path| load(&path)) {
-                None => InProcess::new(config, seed),
-                Some(Ok((meta, network))) => {
-                    InProcess::with_network(config, seed, patched(network, &meta, &patch))
-                        .unwrap_or_else(|err| fail(&format!("invalid map: {err}")))
+                vehicles,
+                map,
+                drivers,
+                fleet,
+                patch,
+            }
+            .apply(&mut scenario);
+            if let Some(steps) = steps {
+                let ms = steps.saturating_mul(u64::from(scenario.dt_ms));
+                scenario.duration = rusthour_api::format_duration(ms);
+            }
+            let run = scenario.check().unwrap_or_else(|errors| {
+                for e in errors {
+                    eprintln!("error: {e}");
                 }
-                Some(Err(msg)) => fail(&msg),
-            };
+                std::process::exit(2);
+            });
+            // `--steps` stays exact even where the duration saturated.
+            let steps = steps.unwrap_or(run.steps);
+            let seed = run.seeds[0];
+            if run.seeds.len() > 1 {
+                eprintln!(
+                    "warning: the scenario lists {} seeds; running seed {seed} only (multi-seed \
+                     runs come with M5.7)",
+                    run.seeds.len()
+                );
+            }
+            let (mut sim, network_hash) = simulation(&mut scenario, run.config, seed);
             sim.step(steps);
             // The hash is on demand, not part of `Status`; keep it in the output.
             let mut out = serde_json::to_value(sim.status()).expect("status is plain data");
@@ -117,8 +173,15 @@ fn main() {
                 out["stuck_roads"] = top.into();
                 out["stuck_roads_total"] = total.into();
             }
+            // Checked above, so they normalise.
+            let drivers = scenario.drivers.normalised().expect("checked");
+            let fleet = scenario.fleet.normalised().expect("checked");
             out["drivers"] = serde_json::to_value(drivers).expect("plain data");
             out["fleet"] = serde_json::to_value(fleet).expect("plain data");
+            scenario.seeds = Seeds::List(vec![seed]);
+            out["scenario"] = serde_json::to_value(&scenario)
+                .unwrap_or_else(|e| fail(&format!("could not echo the scenario: {e}")));
+            out["network_hash"] = network_hash.into();
             out["state_hash"] = sim.state_hash().into();
             match serde_json::to_string_pretty(&out) {
                 Ok(json) => println!("{json}"),
@@ -126,6 +189,64 @@ fn main() {
             }
         }
     }
+}
+
+/// The simulation of `scenario` and, with a map, the hash of the patched
+/// network. Fills in the map's area and date where `scenario` left them out.
+fn simulation(scenario: &mut Scenario, config: Config, seed: u64) -> (InProcess, Option<String>) {
+    let Some(map) = &mut scenario.map else {
+        return (InProcess::new(config, seed), None);
+    };
+    let (meta, network) = load(&map.path).unwrap_or_else(|msg| fail(&msg));
+    check_map(map, &meta);
+    let inline = Patch {
+        map: None,
+        edits: scenario.edits.clone(),
+    };
+    let mut patches: Vec<Patch> = (!inline.edits.is_empty())
+        .then_some(inline)
+        .into_iter()
+        .collect();
+    patches.extend(scenario.patches.iter().map(|p| read_patch(p)));
+    let network = patched(network, &meta, &patches);
+    let hash = fnv1a(&rusthour_import::rhnet::encode(&meta, &network));
+    let sim = InProcess::with_network(config, seed, network)
+        .unwrap_or_else(|err| fail(&format!("invalid map: {err}")));
+    (sim, Some(format!("{hash:016x}")))
+}
+
+/// Reads a scenario file and makes its paths relative to its directory.
+fn read_scenario(path: &Path) -> Scenario {
+    let text = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| fail(&format!("cannot read {}: {e}", path.display())));
+    let mut scenario: Scenario = toml::from_str(&text)
+        .unwrap_or_else(|e| fail(&format!("{} is not a usable scenario: {e}", path.display())));
+    scenario.resolve_paths(path.parent().unwrap_or(Path::new("")));
+    scenario
+}
+
+/// Warns if the map is not the one the scenario expects; fills in what it
+/// left out, for the echo.
+fn check_map(expected: &mut ScenarioMap, loaded: &Metadata) {
+    let area = expected.area.get_or_insert_with(|| loaded.area.clone());
+    let date = expected
+        .source_date
+        .get_or_insert_with(|| loaded.source_date.clone());
+    if *area != loaded.area || *date != loaded.source_date {
+        eprintln!(
+            "warning: the scenario expects map {area} of {date}, but {} is {} of {}",
+            expected.path.display(),
+            loaded.area,
+            loaded.source_date
+        );
+    }
+}
+
+/// FNV-1a, stable across builds, unlike `std`'s hasher.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// The ten roads with the most stuck removals. Name and OSM way tell roads
@@ -151,37 +272,35 @@ fn stuck_roads(sim: &impl Simulation) -> (Vec<serde_json::Value>, usize) {
     (top, counts.len())
 }
 
-fn load(path: &Path) -> Result<(MapRef, Network), String> {
+fn load(path: &Path) -> Result<(Metadata, Network), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let (meta, network) = rusthour_import::rhnet::decode(&bytes)
-        .map_err(|e| format!("{} is not a usable map: {e}", path.display()))?;
-    let map = MapRef {
-        area: meta.area,
-        source_date: meta.source_date,
-    };
-    Ok((map, network))
+    rusthour_import::rhnet::decode(&bytes)
+        .map_err(|e| format!("{} is not a usable map: {e}", path.display()))
 }
 
-/// `network` with the patch files applied. Prints warnings; exits with 2,
-/// listing every failure, if a target doesn't resolve.
-fn patched(network: Network, map: &MapRef, files: &[PathBuf]) -> Network {
-    if files.is_empty() {
+/// Reads a patch file: TOML, or JSON if it ends in `.json`.
+fn read_patch(path: &Path) -> Patch {
+    let text = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| fail(&format!("cannot read {}: {e}", path.display())));
+    let parsed = if path.extension().is_some_and(|e| e == "json") {
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    } else {
+        toml::from_str(&text).map_err(|e| e.to_string())
+    };
+    parsed.unwrap_or_else(|e| fail(&format!("{} is not a usable patch: {e}", path.display())))
+}
+
+/// `network` with `patches` applied. Prints warnings; exits with 2, listing
+/// every failure, if a target doesn't resolve.
+fn patched(network: Network, meta: &Metadata, patches: &[Patch]) -> Network {
+    if patches.is_empty() {
         return network;
     }
-    let patches: Vec<Patch> = (files.iter())
-        .map(|path| {
-            let text = std::fs::read_to_string(path)
-                .unwrap_or_else(|e| fail(&format!("cannot read {}: {e}", path.display())));
-            let parsed = if path.extension().is_some_and(|e| e == "json") {
-                serde_json::from_str(&text).map_err(|e| e.to_string())
-            } else {
-                toml::from_str(&text).map_err(|e| e.to_string())
-            };
-            parsed
-                .unwrap_or_else(|e| fail(&format!("{} is not a usable patch: {e}", path.display())))
-        })
-        .collect();
-    match rusthour_api::apply(&network, map, &patches) {
+    let map = MapRef {
+        area: meta.area.clone(),
+        source_date: meta.source_date.clone(),
+    };
+    match rusthour_api::apply(&network, &map, patches) {
         Ok((network, _, warnings)) => {
             for w in warnings {
                 eprintln!("warning: {w}");
