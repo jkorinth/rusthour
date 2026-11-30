@@ -140,11 +140,34 @@ impl Edits {
 
     /// `<prefix>-<n>` with the smallest `n` from 1 that no edit uses.
     pub fn next_id(&self, prefix: &str) -> EditId {
-        // One of the first `len + 1` numbers is free.
-        (1..=self.list.len() + 1)
+        self.next_ids(prefix, 1).remove(0)
+    }
+
+    /// The `count` smallest free ids, as [`Self::next_id`].
+    fn next_ids(&self, prefix: &str, count: usize) -> Vec<EditId> {
+        // `count` of the first `len + count` numbers are free.
+        (1..=self.list.len() + count)
             .map(|n| format!("{prefix}-{n}"))
-            .find(|id| self.list.iter().all(|e| e.id() != id))
-            .expect("fewer edits than numbers")
+            .filter(|id| self.list.iter().all(|e| e.id() != id))
+            .take(count)
+            .collect()
+    }
+
+    /// Edits that close (or reopen) those of `roads` that aren't yet.
+    pub fn set_closed(&self, roads: &[RoadRef], close: bool) -> Vec<Edit> {
+        let roads: Vec<&RoadRef> = roads.iter().filter(|r| self.closed(r) != close).collect();
+        let prefix = if close { "close" } else { "reopen" };
+        (self.next_ids(prefix, roads.len()).into_iter())
+            .zip(roads)
+            .map(|(id, road)| {
+                let road = road.clone();
+                if close {
+                    Edit::Close { id, road }
+                } else {
+                    Edit::Reopen { id, road }
+                }
+            })
+            .collect()
     }
 
     /// Whether the last close or reopen of `road` in the list closes it.
@@ -540,6 +563,33 @@ mod tests {
         e.errors = e.apply(&[e.patch()]).unwrap_err();
         let why = e.to_toml(&crate::demo::map().network).unwrap_err();
         assert!(why.contains("drop the failing edits"), "{why}");
+    }
+
+    #[test]
+    fn both_directions_close_in_one_change_with_their_own_ids() {
+        let mut e = edits();
+        let net = crate::demo::map().network;
+        let there = crate::inspect::twin(&net, RoadId(3)).expect("a two-way street");
+        let keys = [RoadId(3), there].map(|r| e.refs.road_ref(r).unwrap().clone());
+        e.list.push(Edit::Close {
+            id: "close-1".into(),
+            road: keys[0].clone(),
+        });
+        // One is closed already: it isn't closed again.
+        let both = e.set_closed(&keys, true);
+        assert_eq!(both.len(), 1);
+        e.list.clear();
+        let both = e.set_closed(&keys, true);
+        let ids: Vec<&str> = both.iter().map(|b| b.id().as_str()).collect();
+        assert_eq!(ids, ["close-1", "close-2"]);
+        e.list.extend(both);
+        assert!(keys.iter().all(|k| e.closed(k)));
+        run(&mut e);
+        let reopen = e.set_closed(&keys, false);
+        assert!(matches!(
+            reopen[..],
+            [Edit::Reopen { .. }, Edit::Reopen { .. }]
+        ));
     }
 
     #[test]

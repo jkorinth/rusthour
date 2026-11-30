@@ -46,20 +46,21 @@ impl Draft {
     }
 }
 
-/// The edits `s` offers; returns one to add when the user applies it.
+/// The edits `s` offers; returns those to add, as one change, when the
+/// user applies them.
 pub fn controls(
     ui: &mut egui::Ui,
     s: Selection,
     edits: &Edits,
     network: &Network,
     draft: &mut Draft,
-) -> Option<Edit> {
+) -> Vec<Edit> {
     draft.for_selection(s, network);
     ui.separator();
     match s {
-        Selection::Junction(n) => junction(ui, n, edits, network, draft),
-        Selection::Road(r) => road(ui, r, edits, draft),
-        Selection::Vehicle(_) => None,
+        Selection::Junction(n) => junction(ui, n, edits, network, draft).into_iter().collect(),
+        Selection::Road(r) => road(ui, r, edits, network, draft),
+        Selection::Vehicle(_) => Vec::new(),
     }
 }
 
@@ -135,12 +136,18 @@ fn junction(
     edit
 }
 
-fn road(ui: &mut egui::Ui, r: RoadId, edits: &Edits, draft: &mut Draft) -> Option<Edit> {
+fn road(
+    ui: &mut egui::Ui,
+    r: RoadId,
+    edits: &Edits,
+    network: &Network,
+    draft: &mut Draft,
+) -> Vec<Edit> {
     let Some(key) = edits.refs.road_ref(r) else {
         ui.weak(format!("This road {NO_KEY}."));
-        return None;
+        return Vec::new();
     };
-    let mut edit = None;
+    let mut edit = Vec::new();
     ui.horizontal_wrapped(|ui| {
         ui.add(
             egui::DragValue::new(&mut draft.kmh)
@@ -148,7 +155,7 @@ fn road(ui: &mut egui::Ui, r: RoadId, edits: &Edits, draft: &mut Draft) -> Optio
                 .suffix(" km/h"),
         );
         if ui.button("Set speed limit").clicked() {
-            edit = Some(Edit::SpeedLimit {
+            edit.push(Edit::SpeedLimit {
                 id: edits.next_id("speed"),
                 road: key.clone(),
                 kmh: draft.kmh,
@@ -162,29 +169,39 @@ fn road(ui: &mut egui::Ui, r: RoadId, edits: &Edits, draft: &mut Draft) -> Optio
                 .suffix(" lane(s)"),
         );
         if ui.button("Set lanes").clicked() {
-            edit = Some(Edit::Lanes {
+            edit.push(Edit::Lanes {
                 id: edits.next_id("lanes"),
                 road: key.clone(),
                 lanes: draft.lanes,
             });
         }
     });
-    let (text, tip) = if edits.closed(key) {
-        ("Reopen", "Let traffic use this direction again")
-    } else {
+    let close = !edits.closed(key);
+    let (text, tip) = if close {
         (
             "Close",
             "No traffic enters, leaves or starts on this direction",
         )
+    } else {
+        ("Reopen", "Let traffic use this direction again")
     };
-    if ui.button(text).on_hover_text(tip).clicked() {
-        let (id, road) = (edits.next_id(&text.to_lowercase()), key.clone());
-        edit = Some(if edits.closed(key) {
-            Edit::Reopen { id, road }
-        } else {
-            Edit::Close { id, road }
-        });
-    }
+    let twin = crate::inspect::twin(network, r).and_then(|t| edits.refs.road_ref(t));
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(text).on_hover_text(tip).clicked() {
+            edit = edits.set_closed(std::slice::from_ref(key), close);
+        }
+        // Both ways in one change, when the other way is as this one.
+        if let Some(twin) = twin.filter(|t| edits.closed(t) != close) {
+            let both = if close {
+                "Close both directions"
+            } else {
+                "Reopen both directions"
+            };
+            if ui.button(both).clicked() {
+                edit = edits.set_closed(&[key.clone(), twin.clone()], close);
+            }
+        }
+    });
     edit
 }
 
