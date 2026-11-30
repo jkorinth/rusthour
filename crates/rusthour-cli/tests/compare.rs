@@ -315,3 +315,27 @@ fn exit_codes() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn fixed_quantities_get_no_effect_size_and_vehicle_hours_no_verdict() {
+    let dir = Dir::new("fixed");
+    let a = result(&SEEDS, |_| 0.0, &[], &[], &json!([]));
+    let mut b = result(&SEEDS, |_| 0.0, &[], &[], &json!([]));
+    // Every seed of B removes twice as many: a difference without spread.
+    for run in b["runs"].as_array_mut().unwrap() {
+        run["removed_per_arrival"] = json!(0.02);
+    }
+    let (a, b) = (dir.write("a.json", &a), dir.write("b.json", &b));
+    let j = compare_json(&[&a, &b]);
+    let removed = &j["metrics"]["removed_per_arrival"];
+    assert!(removed["hedges_g"].is_null() && removed["effect"].is_null(), "{removed}");
+    // A fixed fleet fixes vehicle-hours, so they are not compared.
+    assert!(j["metrics"].get("vehicle_hours").is_none(), "{j}");
+    let text = String::from_utf8_lossy(&compare(&[&a, &b]).stdout).into_owned();
+    assert!(!text.contains("vehicle-hours") && !text.contains("large effect"), "{text}");
+    assert!(text.contains("n/a"), "{text}");
+    assert_eq!(
+        compare(&[&a, &b, "--fail-if-worse", "vehicle_hours"]).status.code(),
+        Some(2)
+    );
+}

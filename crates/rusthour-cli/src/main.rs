@@ -35,8 +35,7 @@ enum Command {
     Run(RunArgs),
     /// Compare two multi-seed results of `run`, A and B.
     ///
-    /// For throughput, stuck removals, travel time, delay and
-    /// vehicle-hours it gives each side's mean with its 95% confidence
+    /// For throughput, stuck removals, travel time and delay it gives each side's mean with its 95% confidence
     /// interval, the difference B − A with its interval (paired by seed if
     /// both ran the same seeds, else Welch's t test), Hedges' g and a
     /// verdict. With per-run metrics (`run --metrics`) it also compares the
@@ -57,7 +56,7 @@ struct CompareArgs {
     json: bool,
     /// Exit with 3 if B is significantly worse in this value; repeat for
     /// several.
-    #[arg(long, value_name = "VALUE", value_parser = clap::builder::PossibleValuesParser::new(HEADLINE))]
+    #[arg(long, value_name = "VALUE", value_parser = clap::builder::PossibleValuesParser::new(compare::COMPARED))]
     fail_if_worse: Vec<String>,
 }
 

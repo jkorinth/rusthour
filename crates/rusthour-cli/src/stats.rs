@@ -158,7 +158,9 @@ impl Diff {
 
 /// Hedges' g of `b` against `a`: the difference of the means over the
 /// pooled standard deviation, corrected for small samples. `None` below
-/// two values each or without any spread.
+/// two values each, or when the pooled spread is below 0.1% of the larger
+/// mean: such a quantity doesn't vary between seeds, and g would only
+/// divide by rounding noise.
 #[must_use]
 #[allow(clippy::cast_precision_loss)] // seed counts stay far below 2^52
 pub fn hedges_g(a: &[f64], b: &[f64]) -> Option<f64> {
@@ -167,8 +169,8 @@ pub fn hedges_g(a: &[f64], b: &[f64]) -> Option<f64> {
     let pooled =
         (((na - 1.0) * sa.sd?.powi(2) + (nb - 1.0) * sb.sd?.powi(2)) / (na + nb - 2.0)).sqrt();
     let j = 1.0 - 3.0 / (4.0 * (na + nb) - 9.0);
-    let diff = sb.mean? - sa.mean?;
-    (pooled > 0.0).then(|| diff / pooled * j)
+    let (ma, mb) = (sa.mean?, sb.mean?);
+    (pooled > 1e-3 * ma.abs().max(mb.abs()) && pooled > 0.0).then(|| (mb - ma) / pooled * j)
 }
 
 /// Cohen's words for an effect size's magnitude.
@@ -259,5 +261,17 @@ mod tests {
         assert_eq!((same.mean, same.significant()), (0.0, false));
         assert_eq!(hedges_g(&a, &a), Some(0.0));
         assert!(Diff::welch(&[1.0], &b).is_none());
+    }
+
+    #[test]
+    fn no_effect_size_without_real_spread() {
+        // A fixed quantity (vehicle-hours of a constant fleet): spread far
+        // below the value is rounding noise, not variation between seeds.
+        let a = [994.0, 994.000_1, 993.999_9, 994.0];
+        let b = [993.0, 993.000_1, 992.999_9, 993.0];
+        assert_eq!(hedges_g(&a, &b), None);
+        assert_eq!(hedges_g(&[5.0, 5.0], &[6.0, 6.0]), None);
+        // Small values with a real spread keep theirs.
+        assert!(hedges_g(&[0.001, 0.003], &[0.002, 0.004]).is_some());
     }
 }
