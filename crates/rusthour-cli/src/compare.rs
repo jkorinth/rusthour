@@ -6,7 +6,7 @@ use std::fmt::{self, Write as _};
 use std::hash::Hash;
 use std::path::Path;
 
-use rusthour_api::{Edit, Metrics, NodeRef, RoadRef};
+use rusthour_api::{Edit, EndControl, Metrics, NodeRef, RoadRef};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -155,13 +155,29 @@ impl Cmp {
     }
 }
 
+/// `x` to `dp` decimals, with a `+` if `sign` and it is positive; a value
+/// that rounds to zero prints as `0`, never `-0` or `+0`.
+fn num(x: f64, dp: usize, sign: bool) -> String {
+    let s = format!("{x:.dp$}");
+    let digits = s.trim_start_matches('-');
+    if digits.bytes().all(|b| b == b'0' || b == b'.') {
+        digits.to_owned()
+    } else if sign && x > 0.0 {
+        format!("+{s}")
+    } else {
+        s
+    }
+}
+
 /// `mean ± half the CI`, or the mean alone.
 fn mean_ci(s: &Summary, scale: f64, dp: usize) -> String {
     match (s.mean, s.ci95) {
-        (Some(m), Some([lo, hi])) => {
-            format!("{:.dp$} ± {:.dp$}", m * scale, (hi - lo) / 2.0 * scale)
-        }
-        (Some(m), None) => format!("{:.dp$}", m * scale),
+        (Some(m), Some([lo, hi])) => format!(
+            "{} ± {}",
+            num(m * scale, dp, false),
+            num((hi - lo) / 2.0 * scale, dp, false)
+        ),
+        (Some(m), None) => num(m * scale, dp, false),
         _ => "–".to_owned(),
     }
 }
@@ -170,8 +186,8 @@ fn diff_ci(d: Option<Diff>, scale: f64, dp: usize) -> String {
     d.map_or_else(
         || "–".to_owned(),
         |d| {
-            let [lo, hi] = d.ci95.map(|x| x * scale);
-            format!("{:+.dp$} ({lo:.dp$} to {hi:.dp$})", d.mean * scale)
+            let [lo, hi] = d.ci95.map(|x| num(x * scale, dp, false));
+            format!("{} ({lo} to {hi})", num(d.mean * scale, dp, true))
         },
     )
 }
@@ -184,8 +200,9 @@ fn verdict(c: &Cmp, i: usize) -> (String, Option<&'static str>) {
     };
     let [lo, hi] = d.ci95.map(|x| x * scale);
     if !d.significant() {
+        let (lo, hi) = (num(lo, dp, false), num(hi, dp, false));
         return (
-            format!("No significant difference in {label} (95% CI {lo:.dp$} to {hi:.dp$} {unit})."),
+            format!("No significant difference in {label} (95% CI {lo} to {hi} {unit})."),
             None,
         );
     }
@@ -199,10 +216,9 @@ fn verdict(c: &Cmp, i: usize) -> (String, Option<&'static str>) {
     let effect =
         c.g.map_or(String::new(), |g| format!(", {} effect", effect_label(g)));
     let word = if better == "b" { "better" } else { "worse" };
+    let [by, lo, hi] = [by, lo, hi].map(|x| num(x, dp, false));
     (
-        format!(
-            "B {verb} {label} by {by:.dp$} {unit} (95% CI {lo:.dp$} to {hi:.dp$} {unit}){effect}: {word}."
-        ),
+        format!("B {verb} {label} by {by} {unit} (95% CI {lo} to {hi} {unit}){effect}: {word}."),
         Some(better),
     )
 }
@@ -376,6 +392,20 @@ fn warnings(sa: &Side, sb: &Side, paired: bool) -> Vec<String> {
             warnings.push(format!("A and B differ in `{field}`: {x} and {y}"));
         }
     }
+    for (side, s) in [("A", sa), ("B", sb)] {
+        let cut = &s.result["cut_off"];
+        if let Some(roads) = cut["roads"].as_u64() {
+            let edits: Vec<String> = (cut["edits"].as_array().into_iter().flatten())
+                .filter_map(|e| Some(format!("`{}`", e.as_str()?)))
+                .collect();
+            warnings.push(format!(
+                "{side} cuts off {roads} roads from the rest of the map ({}): no trips start, \
+                 end or pass there in {side}, so throughput, travel time and delay compare \
+                 different trips",
+                edits.join(", ")
+            ));
+        }
+    }
     warnings
 }
 
@@ -437,11 +467,7 @@ pub fn compare(a: &Path, b: &Path, as_json: bool) -> (String, Vec<&'static str>)
         &per_run(&sb, junction_delays),
         paired,
     );
-    let names = if detail {
-        road_names(&sa)
-    } else {
-        HashMap::new()
-    };
+    let names = road_names(&sa);
 
     let report = Report {
         a,
@@ -521,6 +547,41 @@ impl Report<'_> {
             .map_or(key.clone(), |n| format!("{key} ({n})"))
     }
 
+    /// What `edit` does, naming its road or junction.
+    fn describe(&self, edit: &Edit) -> String {
+        let road = |k: &RoadRef| format!("road {}", self.road(&Ok(k.clone())));
+        let junction = |k: &NodeRef| format!("junction {}", self.junction(&Ok(k.clone())));
+        let control = |c: &EndControl| {
+            let c = serde_json::to_value(c).expect("plain data");
+            c.as_str().unwrap_or("?").replace('_', " ")
+        };
+        match edit {
+            Edit::JunctionControl {
+                junction: j,
+                control: c,
+                ..
+            } => format!("{} at {}", control(c), junction(j)),
+            Edit::ArmControl {
+                road: r,
+                control: c,
+                ..
+            } => format!("{} at the end of {}", control(c), road(r)),
+            Edit::Lanes { road: r, lanes, .. } => format!("{lanes} lanes on {}", road(r)),
+            Edit::TurnLanes {
+                road: r,
+                turn_lanes,
+                ..
+            } => format!("turn lanes `{turn_lanes}` on {}", road(r)),
+            Edit::SpeedLimit { road: r, kmh, .. } => {
+                format!("speed limit {kmh} km/h on {}", road(r))
+            }
+            Edit::Close { road: r, .. } => format!("closes {}", road(r)),
+            Edit::Reopen { road: r, .. } => format!("reopens {}", road(r)),
+            Edit::Roundabout { junction: j, .. } => format!("roundabout at {}", junction(j)),
+            _ => "another edit".to_owned(),
+        }
+    }
+
     fn json(&self) -> String {
         let metrics: serde_json::Map<String, Value> = (COMPARED.iter().enumerate())
             .map(|(i, &k)| {
@@ -535,6 +596,7 @@ impl Report<'_> {
             "seeds": { "a": self.sa.seeds, "b": self.sb.seeds },
             "method": if self.paired { "paired" } else { "welch" },
             "warnings": self.warnings,
+            "edits": { "a": self.sa.edits(), "b": self.sb.edits() },
             "metrics": metrics,
             "edited_junctions": self.edited.iter().map(|(e, [v, per, total])| json!({
                 "edit": e.id, "junction": e.target,
@@ -555,9 +617,18 @@ impl Report<'_> {
         let n = |s: &Side| s.seeds.len();
         let _ = writeln!(t, "A: {} ({} seeds)", self.a.display(), n(self.sa));
         let _ = writeln!(t, "B: {} ({} seeds)", self.b.display(), n(self.sb));
-        let duration = self.sa.result["scenario"]["duration"]
-            .as_str()
-            .unwrap_or("?");
+        let duration = |s: &Side| {
+            s.result["scenario"]["duration"]
+                .as_str()
+                .unwrap_or("?")
+                .to_owned()
+        };
+        let (da, db) = (duration(self.sa), duration(self.sb));
+        let duration = if da == db {
+            format!("{da} each")
+        } else {
+            format!("A {da}, B {db}")
+        };
         let method = if self.paired {
             "paired by seed"
         } else {
@@ -565,9 +636,21 @@ impl Report<'_> {
         };
         let _ = writeln!(
             t,
-            "{duration} each; {method}. Values are means ± half their 95% confidence \
+            "{duration}; {method}. Values are means ± half their 95% confidence \
              interval; g is Hedges' g.\n"
         );
+        for (side, s) in [("A", self.sa), ("B", self.sb)] {
+            let edits = s.edits();
+            if edits.is_empty() {
+                let _ = writeln!(t, "Edits in {side}: none");
+            } else {
+                let _ = writeln!(t, "Edits in {side}:");
+                for e in &edits {
+                    let _ = writeln!(t, "  {}: {}", e.id(), self.describe(e));
+                }
+            }
+        }
+        t.push('\n');
         let _ = writeln!(
             t,
             "{:<34} {:>16} {:>16} {:>26} {:>6}",
@@ -681,7 +764,7 @@ fn items_text<K>(
             list.len()
         );
         for (k, v) in list.iter().take(TOP) {
-            let _ = writeln!(t, "  {v:>7.dp$}  {}", name(k));
+            let _ = writeln!(t, "  {:>7}  {}", num(*v, dp, false), name(k));
         }
     }
 }
