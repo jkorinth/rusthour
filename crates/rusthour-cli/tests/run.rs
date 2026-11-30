@@ -270,3 +270,128 @@ fn patches_apply_with_warnings_and_unresolved_targets_exit_2() {
     );
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn a_scenario_file_runs_like_its_flags_and_flags_override_it() {
+    let dir = std::env::temp_dir().join(format!("rusthour-cli-scenario-{}", std::process::id()));
+    let maps = dir.join("maps");
+    std::fs::create_dir_all(&maps).unwrap();
+    let map = ring_map(&maps);
+    std::fs::write(
+        maps.join("slow.toml"),
+        "[[edit]]\nkind = \"speed_limit\"\nid = \"slow\"\n\
+         road = { way = 700, from_node = 1, to_node = 2 }\nkmh = 20\n",
+    )
+    .unwrap();
+    let scenario = dir.join("s.toml");
+    std::fs::write(
+        &scenario,
+        r#"
+        format = 1
+        vehicles = 6
+        duration = "30s"
+        seeds = [7]
+        patches = ["maps/slow.toml"]
+        [map]
+        path = "maps/ring.rhnet"
+        area = "elsewhere"
+        [fleet]
+        car = 1
+        "#,
+    )
+    .unwrap();
+    let s = scenario.to_str().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rusthour"))
+        .args(["run", "--scenario", s])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("warning: the scenario expects map elsewhere"),
+        "{err}"
+    );
+    let a: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(a["tick"], 300);
+    let echo = &a["scenario"];
+    assert_eq!(echo["map"]["path"], map.to_str().unwrap());
+    assert_eq!(echo["seeds"], serde_json::json!([7]));
+    assert!(a["network_hash"].as_str().unwrap().len() == 16, "{a}");
+
+    let slow = maps.join("slow.toml");
+    let flags = [
+        "--map",
+        map.to_str().unwrap(),
+        "--vehicles",
+        "6",
+        "--steps",
+        "300",
+        "--seed",
+        "7",
+        "--fleet",
+        "car=1",
+        "--patch",
+        slow.to_str().unwrap(),
+    ];
+    let b = run(&flags);
+    assert_eq!(a["state_hash"], b["state_hash"]);
+    assert_eq!(a["network_hash"], b["network_hash"]);
+
+    let c = run(&["--scenario", s, "--seed", "8", "--steps", "50"]);
+    assert_eq!(
+        (c["tick"].as_u64(), c["scenario"]["duration"].as_str()),
+        (Some(50), Some("5s"))
+    );
+    assert_eq!(c["scenario"]["seeds"], serde_json::json!([8]));
+    assert_ne!(c["state_hash"], a["state_hash"]);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn a_minimal_scenario_runs_what_no_options_ran() {
+    let dir = std::env::temp_dir().join(format!("rusthour-cli-min-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("min.toml");
+    std::fs::write(&path, "format = 1\n").unwrap();
+    assert_eq!(run(&["--scenario", path.to_str().unwrap()]), run(&[]));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn bad_scenario_files_say_what_is_wrong() {
+    let dir = std::env::temp_dir().join(format!("rusthour-cli-bad-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let try_run = |text: &str| {
+        let path = dir.join("bad.toml");
+        std::fs::write(&path, text).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_rusthour"))
+            .args(["run", "--scenario", path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(out.stdout.is_empty());
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (code, err) = try_run("format = 1\nvehicle_count = 10\n");
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("bad.toml is not a usable scenario") && err.contains("vehicle_count"),
+        "{err}"
+    );
+    let (code, err) = try_run("format = 1\nvehicles = 10\nduration = \"2 hours\"\n");
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("error: map: missing"), "{err}");
+    assert!(
+        err.contains("error: duration: “2 hours” is not a duration"),
+        "{err}"
+    );
+    let (code, err) = try_run("format = 1\n[map]\npath = \"nowhere.rhnet\"\n");
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("cannot read") && err.contains("nowhere.rhnet"),
+        "{err}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}

@@ -78,6 +78,52 @@ is 75% cars and 25% trucks. The output echoes both mixes as `drivers` and
 `fleet`, normalised to sum to 1. The same seed gives the same trips with any
 mix; only who drives them changes.
 
+### Scenario files
+
+A scenario file holds a run's settings, so a study can be repeated and
+shared. `rusthour run --scenario study.toml` runs it; options given as well
+override its values (`--steps` its duration, `--seed` its seeds, and
+`--patch` files apply after its edits). Paths are relative to the file.
+
+```toml
+format = 1
+vehicles = 5000
+duration = "2h"                  # or "90min", "1h30min", "100s"
+seeds = [42]                     # or { from = 1, to = 10 }
+patches = ["slow-b47.toml"]      # patch files, applied after the edits below
+
+[map]
+path = "bensheim-5km.rhnet"
+area = "bensheim-5km"            # optional: a different map gets a warning
+
+[drivers]                        # as --drivers; names left out get 0
+normal = 70
+cautious = 30
+
+[fleet]                          # as --fleet
+car = 90
+truck = 10
+
+[tuning.cautious]                # per-profile driver parameters
+time_headway_s = 2.0             # also desired_speed_factor, max_accel_mps2,
+                                 # comfort_decel_mps2, min_gap_m, politeness
+
+[[edit]]                         # network edits, as in a patch file
+kind = "junction_control"
+id = "signals-markt"
+junction = { node = 15837308 }
+control = "signals"
+```
+
+Only `format` is required; the rest default to what `rusthour run` does
+without options (`dt_ms = 100`, `duration = "100s"`, seed 42, the default
+mixes, no map). Every value is checked before the run, and all problems are
+listed together. The output echoes the scenario as run (`scenario`) and a
+hash of the map with its edits applied (`network_hash`), so a result can be
+traced to its inputs. A scenario with several seeds runs the first one
+until multi-seed runs arrive (M5.7). The viewer doesn't read scenario files
+yet.
+
 ## Viewer
 
 Natively, `cargo run -p rusthour-viz --release -- --map <file.rhnet>` opens a
