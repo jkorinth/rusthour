@@ -14,6 +14,7 @@ mod pacer;
 mod patch;
 mod placement;
 mod refs;
+mod scenario;
 mod signal;
 mod snapshot;
 mod tuning;
@@ -33,6 +34,10 @@ pub use patch::{Edit, MapRef, Patch, PatchError, PatchWarning, Target, apply};
 pub use placement::Placement;
 pub use refs::{EditId, NodeRef, Refs, RoadRef, Unresolved};
 pub use rusthour_core::Config;
+pub use scenario::{
+    ProfileTuning, SCENARIO_FORMAT, Scenario, ScenarioError, ScenarioMap, ScenarioRun, Seeds,
+    Tunings, format_duration,
+};
 pub use signal::{SignalSnapshot, SignalState};
 pub use snapshot::{DriverProfile, VehicleClass, VehicleId, VehicleSnapshot};
 pub use tuning::{DriverTuning, TUNING_FIELDS, TuningField};
