@@ -128,9 +128,39 @@ without options (`dt_ms = 100`, `duration = "100s"`, seed 42, the default
 mixes, no map). Every value is checked before the run, and all problems are
 listed together. The output echoes the scenario as run (`scenario`) and a
 hash of the map with its edits applied (`network_hash`), so a result can be
-traced to its inputs. A scenario with several seeds runs the first one
-until multi-seed runs arrive (M5.7). The viewer doesn't read scenario files
-yet.
+traced to its inputs; the patch files' edits are listed inline, so the
+echo runs as it is. The viewer doesn't read scenario files yet.
+
+### Several seeds
+
+`rusthour run` runs every seed of the scenario, one after another, with a
+line per seed on stderr; `--seeds 1..10` (both included) or
+`--seeds 1,4,7` overrides them, `--seed` runs one. One seed prints that
+run as above. Several print format 2:
+
+```json
+{
+  "format": 2,
+  "scenario": { "seeds": [1, 2, 3], "...": "the scenario as run" },
+  "map_hash": "…", "network_hash": "…", "drivers": {}, "fleet": {},
+  "runs": [{ "seed": 1, "tick": 36000, "arrived": 5620, "...": "…" }],
+  "summary": {
+    "mean_delay_s": { "n": 3, "mean": 61.2, "sd": 1.4, "ci95": [57.7, 64.7] }
+  }
+}
+```
+
+Each run is what that seed prints alone, without the shared fields:
+status, `removed_per_arrival`, `state_hash`, and the headline values
+`throughput_per_h`, `mean_travel_time_s`, `mean_delay_s` (arrived trips)
+and `vehicle_hours`; with `--metrics`, also its full `metrics`, which on a
+large map are megabytes per seed. `summary` gives, for each headline value,
+the seeds' mean, sample standard deviation, `n` and the 95% confidence
+interval of the mean (Student's t); a seed without arrivals leaves its
+`removed_per_arrival` and trip means out, and `sd` and `ci95` are `null`
+below two values. `map_hash` hashes the map before the edits and
+`network_hash` after them. `--out result.json` writes the JSON to a file
+instead of standard output. Seeds run in parallel with M7.1.
 
 ## Viewer
 
