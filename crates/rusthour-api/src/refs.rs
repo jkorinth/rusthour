@@ -15,7 +15,10 @@ pub type EditId = String;
 ///
 /// Reads `{ node = 15837308 }` or `{ edit = "roundabout-1", n = 0 }`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(
+    untagged,
+    expecting = "not a junction key; use `{ node = <OSM node id> }` or `{ edit = \"<edit id>\", n = <number> }`"
+)]
 pub enum NodeRef {
     /// A node imported from OpenStreetMap ([`Node::osm_node`](crate::Node::osm_node)).
     Osm {
@@ -37,7 +40,11 @@ pub enum NodeRef {
 /// Reads `{ way = 4514502, from_node = 15837308, to_node = 15837309 }` or
 /// `{ edit = "roundabout-1", n = 2 }`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(
+    untagged,
+    expecting = "not a road key; use `{ way = <OSM way id>, from_node = <OSM node id>, to_node = <OSM \
+                 node id> }` or `{ edit = \"<edit id>\", n = <number> }`"
+)]
 pub enum RoadRef {
     /// A road imported from OpenStreetMap ([`Road::osm`](crate::Road::osm)).
     Osm(OsmWayPart),
