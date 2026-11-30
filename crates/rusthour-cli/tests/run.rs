@@ -395,3 +395,41 @@ fn bad_scenario_files_say_what_is_wrong() {
     );
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn metrics_list_trips_roads_and_movements_by_key() {
+    let dir = std::env::temp_dir().join(format!("rusthour-cli-metrics-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let map = ring_map(&dir);
+    let args = [
+        "--map",
+        map.to_str().unwrap(),
+        "--vehicles",
+        "3",
+        "--steps",
+        "3000",
+    ];
+    let plain = run(&args);
+    assert!(plain.get("metrics").is_none(), "only with --metrics");
+    let out = run(&[&args[..], &["--metrics"]].concat());
+    assert_eq!(out["state_hash"], plain["state_hash"]);
+    let m = &out["metrics"];
+    assert_eq!(m["arrived"]["trips"], out["arrived"]);
+    assert!(m["arrived"]["mean_delay_s"].is_f64(), "{m}");
+    let road = &m["roads"][0];
+    assert_eq!(road["key"]["way"], 700);
+    assert!(road["flow_per_h"].as_f64().unwrap() > 0.0);
+    assert!(m["movements"][0]["from_key"]["way"].is_i64());
+
+    // A scenario asks for them with `metrics = true`.
+    let scenario = dir.join("s.toml");
+    std::fs::write(
+        &scenario,
+        "format = 1\nvehicles = 3\nduration = \"300s\"\nmetrics = true\n\
+         [map]\npath = \"ring.rhnet\"\n",
+    )
+    .unwrap();
+    let from_file = run(&["--scenario", scenario.to_str().unwrap(), "--seed", "42"]);
+    assert_eq!(from_file["metrics"], out["metrics"]);
+    std::fs::remove_dir_all(dir).ok();
+}

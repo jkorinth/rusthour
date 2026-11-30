@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use clap::{CommandFactory as _, Parser, Subcommand, error::ErrorKind};
 use rusthour_api::{
-    Config, DriverMix, FleetMix, InProcess, MapRef, Network, Patch, Scenario, ScenarioMap, Seeds,
-    Simulation,
+    Config, DriverMix, FleetMix, InProcess, MapRef, Network, Patch, Refs, Scenario, ScenarioMap,
+    Seeds, Simulation,
 };
 use rusthour_import::rhnet::Metadata;
 
@@ -53,6 +53,11 @@ enum Command {
         /// `stuck_roads_total` (how many roads had any).
         #[arg(long)]
         report_stuck: bool,
+        /// Add `metrics`: trip means, network totals, and per road and
+        /// movement flows, speeds, queues and delays (ADR-0010); also on
+        /// with `metrics = true` in the scenario.
+        #[arg(long)]
+        metrics: bool,
         /// Share of each driver profile; names left out get 0 and only the
         /// ratios matter [default: aggressive=15,normal=60,cautious=20,erratic=5]
         #[arg(long, value_name = "NAME=SHARE,...")]
@@ -106,6 +111,7 @@ fn main() {
             vehicles,
             map,
             report_stuck,
+            metrics,
             drivers,
             fleet,
             patch,
@@ -173,6 +179,9 @@ fn main() {
                 out["stuck_roads"] = top.into();
                 out["stuck_roads_total"] = total.into();
             }
+            if metrics || scenario.metrics {
+                out["metrics"] = serde_json::to_value(sim.metrics()).expect("plain data");
+            }
             // Checked above, so they normalise.
             let drivers = scenario.drivers.normalised().expect("checked");
             let fleet = scenario.fleet.normalised().expect("checked");
@@ -208,10 +217,14 @@ fn simulation(scenario: &mut Scenario, config: Config, seed: u64) -> (InProcess,
         .into_iter()
         .collect();
     patches.extend(scenario.patches.iter().map(|p| read_patch(p)));
-    let network = patched(network, &meta, &patches);
+    let (network, refs) = patched(network, &meta, &patches);
     let hash = fnv1a(&rusthour_import::rhnet::encode(&meta, &network));
     let sim = InProcess::with_network(config, seed, network)
         .unwrap_or_else(|err| fail(&format!("invalid map: {err}")));
+    let sim = match refs {
+        Some(refs) => sim.with_refs(refs),
+        None => sim,
+    };
     (sim, Some(format!("{hash:016x}")))
 }
 
@@ -290,22 +303,22 @@ fn read_patch(path: &Path) -> Patch {
     parsed.unwrap_or_else(|e| fail(&format!("{} is not a usable patch: {e}", path.display())))
 }
 
-/// `network` with `patches` applied. Prints warnings; exits with 2, listing
-/// every failure, if a target doesn't resolve.
-fn patched(network: Network, meta: &Metadata, patches: &[Patch]) -> Network {
+/// `network` with `patches` applied, and its keys. Prints warnings; exits
+/// with 2, listing every failure, if a target doesn't resolve.
+fn patched(network: Network, meta: &Metadata, patches: &[Patch]) -> (Network, Option<Refs>) {
     if patches.is_empty() {
-        return network;
+        return (network, None);
     }
     let map = MapRef {
         area: meta.area.clone(),
         source_date: meta.source_date.clone(),
     };
     match rusthour_api::apply(&network, &map, patches) {
-        Ok((network, _, warnings)) => {
+        Ok((network, refs, warnings)) => {
             for w in warnings {
                 eprintln!("warning: {w}");
             }
-            network
+            (network, Some(refs))
         }
         Err(errors) => {
             for e in errors {

@@ -83,6 +83,10 @@ pub struct Scenario {
     /// Per-profile driver parameters that differ from the defaults.
     #[serde(default, skip_serializing_if = "Tunings::is_empty")]
     pub tuning: Tunings,
+    /// Whether `rusthour run` adds the run's metrics (ADR-0010) to its
+    /// output, as `--metrics` does. Changes nothing in the run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub metrics: bool,
     /// Edits applied to the map before the patch files, as in a patch.
     #[serde(rename = "edit", default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<Edit>,
@@ -111,6 +115,7 @@ impl Default for Scenario {
             drivers: DriverMix::default(),
             fleet: FleetMix::default(),
             tuning: Tunings::default(),
+            metrics: false,
             edits: Vec::new(),
         }
     }
