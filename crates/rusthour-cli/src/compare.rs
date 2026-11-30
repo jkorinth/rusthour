@@ -10,22 +10,31 @@ use rusthour_api::{Edit, Metrics, NodeRef, RoadRef};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::fail;
 use crate::stats::{Diff, Summary, effect_label, hedges_g};
-use crate::{HEADLINE, fail};
 
-/// How the [`HEADLINE`] values read, in the same order: label, unit, the
+/// The headline values compared. Not vehicle-hours: with a fixed fleet
+/// they are about vehicles × duration whatever the network does
+/// (ADR-0010 addendum M5.13).
+pub const COMPARED: [&str; 4] = [
+    "throughput_per_h",
+    "removed_per_arrival",
+    "mean_travel_time_s",
+    "mean_delay_s",
+];
+
+/// How the [`COMPARED`] values read, in the same order: label, unit, the
 /// factor to that unit, decimals, and whether more is better.
-const SPEC: [(&str, &str, f64, usize, bool); 5] = [
+const SPEC: [(&str, &str, f64, usize, bool); 4] = [
     ("throughput", "veh/h", 1.0, 0, true),
     ("stuck removals", "per 1000 arrivals", 1000.0, 1, false),
     ("mean travel time", "s", 1.0, 1, false),
     ("mean delay", "s", 1.0, 1, false),
-    ("vehicle-hours", "veh·h", 1.0, 0, false),
 ];
 
 /// The label of headline value `key`.
 pub fn label(key: &str) -> &'static str {
-    HEADLINE
+    COMPARED
         .iter()
         .position(|&k| k == key)
         .map_or("?", |i| SPEC[i].0)
@@ -380,16 +389,16 @@ pub fn compare(a: &Path, b: &Path, as_json: bool) -> (String, Vec<&'static str>)
         eprintln!("warning: {w}");
     }
 
-    let headline: Vec<Cmp> = HEADLINE
+    let headline: Vec<Cmp> = COMPARED
         .iter()
         .map(|k| Cmp::new(&sa.values(k), &sb.values(k), paired))
         .collect();
-    let verdicts: Vec<_> = (0..HEADLINE.len())
+    let verdicts: Vec<_> = (0..COMPARED.len())
         .map(|i| verdict(&headline[i], i))
         .collect();
-    let worse = (0..HEADLINE.len())
+    let worse = (0..COMPARED.len())
         .filter(|&i| verdicts[i].1 == Some("a"))
-        .map(|i| HEADLINE[i])
+        .map(|i| COMPARED[i])
         .collect();
 
     let detail = !sa.metrics.is_empty() && !sb.metrics.is_empty();
@@ -513,7 +522,7 @@ impl Report<'_> {
     }
 
     fn json(&self) -> String {
-        let metrics: serde_json::Map<String, Value> = (HEADLINE.iter().enumerate())
+        let metrics: serde_json::Map<String, Value> = (COMPARED.iter().enumerate())
             .map(|(i, &k)| {
                 let mut v = self.headline[i].to_json();
                 v["verdict"] = self.verdicts[i].0.clone().into();
@@ -566,7 +575,7 @@ impl Report<'_> {
         );
         for (i, c) in self.headline.iter().enumerate() {
             let (label, unit, scale, dp, _) = SPEC[i];
-            let g = c.g.map_or("–".to_owned(), |g| format!("{g:+.2}"));
+            let g = c.g.map_or("n/a".to_owned(), |g| format!("{g:+.2}"));
             let _ = writeln!(
                 t,
                 "{:<34} {:>16} {:>16} {:>26} {g:>6}",
