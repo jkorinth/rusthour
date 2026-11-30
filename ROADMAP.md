@@ -275,6 +275,16 @@ From M5 (ADR-0008, confirmed by the maintainer):
   merged keep failing loudly (ADR-0008); they are never re-pointed
   automatically.
 
+From M5.2 (ADR-0009, Consequences):
+
+- core: queue discharge from standstill. A car that stood at the line
+  crosses it at 2–4 m/s, so IDM's headway there is about 3.7 s per vehicle
+  against the field's 2–3 s. That caps roundabout entry capacity below the
+  HCM curve above about 300 veh/h circulating (half of it at moderate flow)
+  and slows every give-way and signal queue. Candidates: stop heads at the
+  line instead of `s0` before it, a start-up acceleration, a lower `T` at
+  low speed; re-run the M4.7 calibration afterwards.
+
 From M4 (ADR-0005 addenda M4.5 and M4.7, ADR-0007 addendum M4.12):
 
 - core: a give-way right turn starves at about 900 veh/h of conflicting flow,
