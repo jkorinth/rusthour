@@ -200,6 +200,14 @@ separately, such as a roundabout's ring or the junction it replaced.
 that value, for use in scripts. ADR-0010 (addendum M5.8) explains the
 statistics.
 
+### Compare two networks
+
+[`examples/ab-roundabout`](examples/ab-roundabout/README.md) is a complete
+study: a base scenario, the same with a crossing patched into a roundabout,
+and the commands to run both and compare them, with the report to expect.
+To study your own edit, copy it and change the patch. `--duration 10min
+--seeds 1..5` gives a quick first look before the full runs.
+
 ## Viewer
 
 Natively, `cargo run -p rusthour-viz --release -- --map <file.rhnet>` opens a

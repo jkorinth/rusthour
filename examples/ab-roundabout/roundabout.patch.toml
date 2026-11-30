@@ -1,0 +1,19 @@
+[map]
+area = "bensheim-5km"
+source_date = "2026-11-10"
+
+# Berliner Ring / Robert-Bosch-Straße / Hagenstraße, signalled, as a roundabout.
+[[edit]]
+kind = "roundabout"
+id = "roundabout-1"
+junction = { node = 11324171 }
+arms = [
+  { way = 5207821, from_node = 11324171, to_node = 36429410 },
+  { way = 5207821, from_node = 36429410, to_node = 11324171 },
+  { way = 151847364, from_node = 11324171, to_node = 1822517661 },
+  { way = 151847364, from_node = 1822517661, to_node = 11324171 },
+  { way = 228545062, from_node = 11324168, to_node = 11324171 },
+  { way = 228545062, from_node = 11324171, to_node = 11324168 },
+  { way = 334194312, from_node = 11324171, to_node = 3412880141 },
+  { way = 334194312, from_node = 3412880141, to_node = 11324171 },
+]
