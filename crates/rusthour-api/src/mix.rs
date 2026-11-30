@@ -104,7 +104,8 @@ macro_rules! mix {
         #[serde(deny_unknown_fields)]
         pub struct $name {
             $(
-                #[doc = concat!("Share of ", stringify!($field), " ", $what, ".")]
+                #[doc = concat!("Share of ", stringify!($field), " ", $what, "; 0 if left out.")]
+                #[serde(default)]
                 pub $field: f64,
             )+
         }
