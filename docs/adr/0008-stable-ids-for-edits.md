@@ -582,3 +582,27 @@ The decisions M5.1 took where the ADR left room.
   `network_hash` in `rusthour run` as the example patch with the same edits.
 - **Not stored:** the road names (the optional `name` of the M5.1
   addendum); the list shows them from the map instead.
+
+## Addendum (M5.13): patch errors after the M5 trial
+
+- **Reading an edit:** `Edit` serializes as before (tagged by `kind`), but
+  reads through a plain table of optional fields that is then checked for
+  its kind. An internally tagged enum buffers the table, so a parse error
+  pointed at the `[[edit]]` line; now an unknown or mistyped key is
+  reported at its own line. A missing or extra field names the edit kind
+  (`a roundabout edit needs arms: …`, `` `control` is not a field of a
+  `speed_limit` edit ``). A key that matches neither form of `NodeRef` or
+  `RoadRef` lists both forms instead of serde's "untagged enum".
+- **Another area first:** when edits fail and a patch's `[map]` names
+  another area than the map's, `apply` puts `PatchError::OtherArea` first
+  ("this patch was made for bensheim-5km; the map is bensheim-2km, …"):
+  it explains the rest. Another extract date of the same area is the case
+  stable keys exist for, so it stays a warning.
+- **Rings:** a junction any of whose roads is part of a roundabout
+  (converted or imported) can't be converted to a roundabout.
+- **Exit codes:** `rusthour run` exits with 2 for every error in a patch or
+  scenario's contents, parse errors included, and with 1 only when a file
+  can't be read or written.
+- **Not changed here:** a viewer patch saved with edits that failed on
+  another map is stamped with the loaded map; the stamp is decided in the
+  viewer, so that fix is in M5.14.

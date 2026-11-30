@@ -314,3 +314,34 @@ vehicles enter it instead of 298, and each waits 1.6 s instead of 13.3 s.
 The headline values still show no significant change (10 seeds). At 5,000,
 the roundabout's entry capacity (ADR-0009) is the limit. At 1,000 it is
 not.
+
+## Addendum (M5.13): fixed quantities, cut-off roads
+
+The M5 trial found two ways `compare` misleads.
+
+**Vehicle-hours are not compared.** The demand model keeps a fixed number
+of vehicles on the network (M2), so vehicle-hours are about vehicles ×
+duration whatever the network does: 994 ± 0 veh·h at 1,000 vehicles for an
+hour. A difference of 1 veh·h (0.1%) then had a near-zero spread and was
+called a "large effect", and between runs of different durations g reached
++524. `compare` now compares throughput, stuck removals, mean travel time
+and mean delay only, and `--fail-if-worse` takes those four. `run` still
+reports vehicle-hours per seed and in its summary. They return to `compare`
+when demand stops being a fixed fleet (M6.1).
+
+**No effect size without spread.** Hedges' g is `null` ("n/a" in the text)
+when the pooled standard deviation is below 0.1% of the larger mean, not
+only when it is zero. Such a value doesn't vary between seeds, and g would
+divide by rounding noise. The verdict then gives the difference and its
+interval without an effect size word. The threshold is far below the
+spread of the compared values in the M5.8 and M5.9 runs (1–3% of the mean).
+
+**Cut-off roads.** If closures cut roads off the rest of the map, no trips
+start, end or pass there. B can then look better in travel time and delay
+only because it makes fewer, shorter trips. `run` records the cut-off in
+its result (`cut_off`: the closing edits and the number of roads), and
+`compare` warns per side that the two compare different trips.
+
+**Edits.** The report lists each side's edits (speed limits, closures,
+lanes, controls and roundabouts, with road and street names where the map
+can be read), not only the edited junctions it measures.
