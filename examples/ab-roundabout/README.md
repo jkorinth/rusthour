@@ -30,13 +30,16 @@ A map you already have works too: add `--map <file.rhnet>` to both `run`
 commands. Then run both scenarios and compare them:
 
 ```sh
-cargo build -p rusthour-cli --release
-alias rusthour=target/release/rusthour
-
-rusthour run --scenario examples/ab-roundabout/base.toml --out base.json
-rusthour run --scenario examples/ab-roundabout/roundabout.toml --out roundabout.json
-rusthour compare base.json roundabout.json
+cargo run --release -p rusthour-cli -- run \
+  --scenario examples/ab-roundabout/base.toml --out base.json
+cargo run --release -p rusthour-cli -- run \
+  --scenario examples/ab-roundabout/roundabout.toml --out roundabout.json
+cargo run --release -p rusthour-cli -- compare base.json roundabout.json
 ```
+
+This works in scripts and wherever `CARGO_TARGET_DIR` puts the build. The
+binary itself is `target/release/rusthour` (or
+`$CARGO_TARGET_DIR/release/rusthour`), if you'd rather call it directly.
 
 Each run takes about 10 s per seed in a release build, so under 2 minutes
 each. B warns that the edit replaces the signals and that three entries
@@ -49,6 +52,10 @@ The numbers vary a little with the build, but the picture should be this
 (abridged):
 
 ```text
+Edits in A: none
+Edits in B:
+  roundabout-1: roundabout at junction node 11324171 (Berliner Ring / Hagenstraße / Robert-Bosch-Straße)
+
                                                   A                B             B − A (95% CI)      g
 throughput (veh/h)                        5659 ± 83        5657 ± 69             -2 (-72 to 68)  -0.02
 mean delay (s)                          187.6 ± 3.4      190.3 ± 5.0         +2.7 (-1.5 to 6.9)  +0.43

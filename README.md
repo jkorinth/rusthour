@@ -7,20 +7,11 @@ with different vehicle types and driver personalities. Watch it interactively
 in the browser or natively, or run deterministic batch simulations from the
 command line and compare scenarios statistically.
 
-> **Status:** milestone M4, drivers and vehicles. Vehicles drive on real
-> OpenStreetMap areas with car-following (IDM), traffic signals with
-> fixed-time plans, right of way from the map's signs and road classes,
-> multi-lane roads with lane changes (MOBIL), lane choice ahead of turns, and
-> routes that avoid jams. Drivers are aggressive, normal, cautious or
-> erratic, in cars, vans, trucks and buses, in a mix you set per run; the
-> viewer colours them by profile or class and lets you tune each profile. A
-> safety net removes vehicles stuck in gridlock for 5 minutes and counts
-> them. Watch them in the browser
-> ([try it](https://jkorinth.github.io/rusthour/)) or natively, or run them
-> headless from the command line. Network edits and A/B studies come with
-> M5.
-> See [ROADMAP.md](ROADMAP.md) for what's planned and
-> [AGENTS.md](AGENTS.md) for how work is done.
+> **Status:** in development, one milestone at a time. What each release
+> brings is in its [release notes](https://github.com/jkorinth/rusthour/releases)
+> and in [CHANGELOG.md](CHANGELOG.md); [ROADMAP.md](ROADMAP.md) shows the
+> current milestone and what's planned, and [AGENTS.md](AGENTS.md) how work
+> is done.
 
 ## Quick start
 
@@ -84,7 +75,15 @@ mix; only who drives them changes.
 exits, flow per hour, mean speed, mean and max queue, vehicle-hours) and
 per junction movement (passages, mean approach delay), each with its OSM
 key. ADR-0010 defines them. `metrics = true` in a scenario file (below)
-does the same.
+does the same. With metrics the JSON is compact, on one line (`jq .` prints
+it readably): about 1.5 MB per seed on
+bensheim-5km, half the pretty-printed size (15 MB for the 10 one-hour
+seeds of `examples/ab-roundabout`).
+
+`rusthour run` exits with 1 if a file can't be read or written, and with 2
+if an option, the scenario or a patch is wrong, listing every problem it
+finds. `--steps 0` runs no step: it checks the scenario and patches and
+prints the hashes. In a scenario file, `duration` must be above 0.
 
 ### Scenario files
 
@@ -130,7 +129,49 @@ mixes, no map). Every value is checked before the run, and all problems are
 listed together. The output echoes the scenario as run (`scenario`) and a
 hash of the map with its edits applied (`network_hash`), so a result can be
 traced to its inputs; the patch files' edits are listed inline, so the
-echo runs as it is. The viewer doesn't read scenario files yet.
+echo runs as it is. If closures cut roads off the rest of the map, it also
+says so in `cut_off` (the edits and the number of roads), for `compare`.
+The viewer doesn't read scenario files yet.
+
+### Patch files
+
+A patch lists network edits, as `[[edit]]` tables in TOML (or an `edit`
+array in JSON), with the map it was made on:
+
+```toml
+[map]
+area = "bensheim-5km"
+source_date = "2026-11-10"
+
+[[edit]]
+kind = "speed_limit"
+id = "speed-1"                   # unique across all patches of a run
+road = { way = 5207821, from_node = 36429410, to_node = 11324171 }  # Hagenstraße
+kmh = 50
+```
+
+| `kind` | Fields | What it does |
+| --- | --- | --- |
+| `junction_control` | `junction`, `control` | Sets the control of every road into the junction: `none` (by road class), `give_way`, `stop` or `signals` |
+| `arm_control` | `road`, `control` | The same for one road's end |
+| `lanes` | `road`, `lanes` (1–16) | Sets the lane count; changing it drops the road's turn lanes |
+| `turn_lanes` | `road`, `turn_lanes` | Sets the turn lanes, as OSM `turn:lanes`, e.g. `"left\|through;right"`, and so the lane count |
+| `speed_limit` | `road`, `kmh` (1–250) | Sets the speed limit |
+| `close`, `reopen` | `road` | Closes a road, or reopens one an earlier edit closed |
+| `roundabout` | `junction`, `arms`, `radius_m` (5–50, default 13), `lanes` (1–3, default 1) | Replaces the junction with a roundabout; `arms` lists every road into or out of it, both directions |
+
+Roads and junctions are named by OSM ids, so a patch keeps working on a
+newer import of the area (ADR-0008):
+
+- `junction = { node = <OSM node id> }`;
+- `road = { way = <OSM way id>, from_node = <OSM node id>, to_node = <OSM
+  node id> }`: one direction of the part of the way between those nodes;
+- `{ edit = "roundabout-1", n = 0 }`: the junction or road `n` that edit
+  created, e.g. a roundabout's ring.
+
+The easiest way to get the keys is to make the edits in the viewer and
+"Save patch" (see "Editing the network"); the road panel shows a road's
+OSM way. Every problem is listed with its line, and the run exits with 2.
 
 ### Several seeds
 
@@ -171,16 +212,22 @@ edits), the same seeds, the same duration and the same vehicle count; if
 not, it warns. It also warns below 5 seeds on either side: the intervals are
 then wide, and the effect sizes unreliable.
 
-For throughput, stuck removals, mean travel time, mean delay and
-vehicle-hours it prints:
+It lists each side's edits. For throughput, stuck removals, mean travel
+time and mean delay it prints:
 
 - each side's mean ± half its 95% confidence interval;
 - the difference B − A with its interval: paired by seed when both ran the
   same seeds, otherwise Welch's t test;
-- Hedges' g, a measure of effect size;
+- Hedges' g, a measure of effect size, or "n/a" for a value that doesn't
+  vary between seeds;
 - a verdict per value, such as "B reduces mean delay by 12.0 s (95% CI 5.0
   to 19.0 s), large effect: better." or "No significant difference in
   throughput".
+
+Vehicle-hours are not compared: with a fixed number of vehicles they are
+about vehicles × duration whatever the network does. If a side's closures
+cut roads off, `compare` warns that the trips there are not made, so the
+two sides compare different trips.
 
 When both results were run with `--metrics`, it also compares:
 
@@ -195,9 +242,9 @@ if it can still be read. Those with traffic on only one side are listed
 separately, such as a roundabout's ring or the junction it replaced.
 
 `--json` prints the same as JSON. `--fail-if-worse mean_delay_s` (or any of
-`throughput_per_h`, `removed_per_arrival`, `mean_travel_time_s`,
-`vehicle_hours`; repeatable) exits with 3 if B is significantly worse in
-that value, for use in scripts. ADR-0010 (addendum M5.8) explains the
+`throughput_per_h`, `removed_per_arrival`, `mean_travel_time_s`;
+repeatable) exits with 3 if B is significantly worse in
+that value, for use in scripts. ADR-0010 (addenda M5.8 and M5.13) explains the
 statistics.
 
 ### Compare two networks
