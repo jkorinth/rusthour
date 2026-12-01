@@ -1,5 +1,62 @@
 # Changelog
 
+## [0.6.0](https://github.com/jkorinth/rusthour/compare/v0.5.0...v0.6.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** `Driver` and `NewVehicle` gain a `gap` field.
+* **core:** `Controller::decide` gains a `vs: &Vehicles` argument after `net`.
+
+### Features
+
+* **api:** convert a junction into a roundabout by a patch edit ([5d644e7](https://github.com/jkorinth/rusthour/commit/5d644e7a1a7fad6dd50071d609019b537368e076))
+* **api:** metrics snapshot keyed by road and junction, and run --metrics ([bbc6834](https://github.com/jkorinth/rusthour/commit/bbc6834ba5d34c33281221a24f0b0e8764ec220f))
+* **api:** network edits as serializable patches ([66af724](https://github.com/jkorinth/rusthour/commit/66af7242194b7d31721bc1f4fdef7f48f9251aab))
+* **api:** scenario file type with map, run length, seeds, mixes, tuning and edits ([06c6bc6](https://github.com/jkorinth/rusthour/commit/06c6bc6f6349a3408c5f6a48fb7150ac3c796768))
+* **api:** stable keys for network items ([5fc87ac](https://github.com/jkorinth/rusthour/commit/5fc87ac5fae2915ae53d8ee51efc97b406f4ebf2))
+* **cli:** add run --duration and warn in compare below 5 seeds ([a44b437](https://github.com/jkorinth/rusthour/commit/a44b437388ccd3540d1e21b5f48e8afd7c2fc75a))
+* **cli:** apply network patches with `run --patch` ([48e05d1](https://github.com/jkorinth/rusthour/commit/48e05d1605ab194eb2dac90a37f55e98a7a5dd98))
+* **cli:** compare lists every edit and warns about cut-off roads ([37156a4](https://github.com/jkorinth/rusthour/commit/37156a4dbd181442aa85c683a6e2698ccf6f2942))
+* **cli:** compare two multi-seed results ([a102a9e](https://github.com/jkorinth/rusthour/commit/a102a9ed7a18558c0f09a2d7e2ad0769b58085ab))
+* **cli:** run --scenario reads a scenario file; options override it ([29ab7fb](https://github.com/jkorinth/rusthour/commit/29ab7fb3e26cc6d0a58f3186e935fa04242b3181))
+* **cli:** run every seed of a scenario, with a summary across seeds ([d8ad411](https://github.com/jkorinth/rusthour/commit/d8ad4116d45f1d51185918ab98fdaea0fc855214))
+* **core:** collect trip, road and movement metrics in stats ([e517c71](https://github.com/jkorinth/rusthour/commit/e517c71d8d8cab525a113a93b0f945c2b0a45d7f))
+* **core:** give each driver a critical gap for roundabout entries ([4a8686d](https://github.com/jkorinth/rusthour/commit/4a8686d7301115b375dbdd11944b35b20dd8ff50))
+* **core:** roundabout entries accept gaps in circulating traffic ([0963ac8](https://github.com/jkorinth/rusthour/commit/0963ac81abadbab9fbb0e9334e23d18b93d93cfb))
+* **viz:** close or reopen both directions of a street at once ([1abbce6](https://github.com/jkorinth/rusthour/commit/1abbce66f46ff6f9788bbb0e925ea84566ebefe3))
+* **viz:** edit junctions and roads, and save the edits as a patch ([cdeeec2](https://github.com/jkorinth/rusthour/commit/cdeeec29bfb05720a48152d227c9fd0e664eec76))
+* **viz:** Undo takes back any change to the edit list, and off buttons look off ([fb8b362](https://github.com/jkorinth/rusthour/commit/fb8b3629ec0d3846cfcfda0f9a5bda527811de17))
+* **viz:** warnings name roads by street, with the OSM key beside it, and get more room ([d8cdfa0](https://github.com/jkorinth/rusthour/commit/d8cdfa0d6725310ff2f2d1cf25a0d4f402373211))
+
+
+### Bug Fixes
+
+* **api:** clearer patch errors, and no roundabout on a ring ([515386a](https://github.com/jkorinth/rusthour/commit/515386a03d3b0707199c190ddc69ac6c9859f68b))
+* **api:** the cut-off warning names only the closures that cut roads off ([f46a6cf](https://github.com/jkorinth/rusthour/commit/f46a6cf92abc1df066ab9c95e181fd7eb2c3e123))
+* **cli:** drop vehicle-hours from compare, no effect size without spread ([5ff3ca1](https://github.com/jkorinth/rusthour/commit/5ff3ca11bcbfc7c32c2f018bb205657915909c8b))
+* **cli:** reject a zero duration, compact --metrics output, exit 2 on bad files ([ed776a8](https://github.com/jkorinth/rusthour/commit/ed776a8b088a0ab978226885395d895f5dd9408d))
+* **viz:** an edit with an all-zero mix restarts with the mix the panel shows ([44acb8c](https://github.com/jkorinth/rusthour/commit/44acb8ceded8ed0c326b7611f30694d0082cd72b))
+* **viz:** don't save failing edits; comment saved edits and show where they went ([117b056](https://github.com/jkorinth/rusthour/commit/117b0568a7a67ca6ad4e25427d61e763a35a6d37))
+* **viz:** long junction names wrap in the panel title ([b9f7469](https://github.com/jkorinth/rusthour/commit/b9f74693be67f4294ec0b5377e4edb229c559850))
+
+
+### Performance Improvements
+
+* **core:** check a lane head's road end without loading its route ([7574093](https://github.com/jkorinth/rusthour/commit/7574093da822b28dc61a6f8ef4ae20cd62bbf9a9))
+* **core:** find a road's movement by a short scan ([4873e5f](https://github.com/jkorinth/rusthour/commit/4873e5fafd42785720e0f5f800ca352c9b8ffc99))
+* **core:** look up each approach's arm, rank and exit once per decision ([139ac7d](https://github.com/jkorinth/rusthour/commit/139ac7d735891176d7a7f3699235fac621126699))
+* **core:** read each lane's road once in the acceleration phase ([8887697](https://github.com/jkorinth/rusthour/commit/888769703f32745f40a5ecb173ef8e8ec5e0b02f))
+* **core:** reuse the head's next lane from the decision phase ([1ae813a](https://github.com/jkorinth/rusthour/commit/1ae813a2662fa1fa3aa58439ead90f932595fc18))
+* **core:** skip the entry-lane search when the default lane is allowed ([b30ded8](https://github.com/jkorinth/rusthour/commit/b30ded8f74deed4d94d538cc9da54aaa0657d33b))
+* **core:** skip the priority rule at nodes with no head in reach ([ca1cc37](https://github.com/jkorinth/rusthour/commit/ca1cc373c81899d13afc2f6fc81a9c1791e2737e))
+* **core:** weigh a lane change only when a side has room ([ffdfac3](https://github.com/jkorinth/rusthour/commit/ffdfac38bc3ba526c4dc378cda75917188bf4622))
+
+
+### Code Refactoring
+
+* **core:** controllers read the vehicle state ([53030a2](https://github.com/jkorinth/rusthour/commit/53030a280044b6681bcd2eeefe6f255ce902fd47))
+
 ## [0.5.0](https://github.com/jkorinth/rusthour/compare/v0.4.0...v0.5.0) (2026-11-21)
 
 
