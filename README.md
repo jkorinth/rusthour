@@ -341,18 +341,22 @@ junction or road (not a vehicle), and its panel offers the edits:
 
 - **Junction:** its control (none, give way, stop or signals, for every road
   into it), or a roundabout in its place (ring radius 5–50 m, 1–3 lanes).
-- **Road (one direction):** speed limit, lane count, close or reopen.
+- **Road (one direction):** speed limit, lane count, close or reopen, and
+  "Close both directions" for a two-way street (a second click on the same
+  spot selects the other direction).
 
 Each edit gets an id such as `speed-1` or `roundabout-1` and goes into the
 "Edits" list. Every change to the list restarts the simulation on the map
 with all the listed edits applied, as "Reset" does; edited roads and
-junctions are marked in dashed green. "Undo" removes the last edit, ✕ any
-one. If the edits fail, for example a roundabout whose arms would be too
-short, the list says which and why, the simulation keeps running the last
-edits that worked, and "Drop the failing edits" takes them out of the list.
+junctions are marked in dashed green. "Undo" takes back the last change to
+the list, ✕ removes any one edit. If the edits fail, for example a
+roundabout whose arms would be too short, the list says which and why, the
+simulation keeps running the last edits that worked, and "Drop the failing
+edits" takes them out of the list.
 
 "Save patch" writes the list as a patch file next to the map, named
-`<area>-edits-<date>-<time>.toml` (in UTC); `rusthour run --map <map>
+`<area>-edits-<date>-<time>.toml` (in UTC), with a comment naming the
+streets of each edit; it is off while edits fail. `rusthour run --map <map>
 --patch <file>` runs exactly that network. `rusthour-viz --patch <file>`
 (repeatable, applied in order, as for `rusthour run`) opens the viewer with
 a patch's edits listed. A patch keeps the map it was made on; on a newer

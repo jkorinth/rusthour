@@ -606,3 +606,20 @@ The decisions M5.1 took where the ADR left room.
 - **Not changed here:** a viewer patch saved with edits that failed on
   another map is stamped with the loaded map; the stamp is decided in the
   viewer, so that fix is in M5.14.
+
+## Addendum (M5.14): viewer polish after the M5 trial
+
+- **Saving failing edits:** "Save patch" is off while the list fails, so a
+  patch never says it was made on a map its edits don't match. Edits from
+  another map that all resolve are saved stamped with this map, as before.
+- **Comments:** a saved patch names each edit's streets in a `#` comment
+  above its `[[edit]]` (the list's own line), inserted into `toml`'s output;
+  the file reads back unchanged.
+- **Undo:** the viewer keeps the list as it was before each change (an add,
+  a remove, a drop, a load); "Undo" restores the last one.
+- **Both directions:** a road's twin is the road between the same nodes the
+  other way, of the same OSM way. "Close both directions" adds both edits as
+  one change, and a repeated click on a road selects its twin next.
+- **Cut-off warning:** `PatchWarning::CutOff` names the closures that reach
+  the cut-off roads through their nodes, directly or over other closed
+  roads, not every closure in the patch.
